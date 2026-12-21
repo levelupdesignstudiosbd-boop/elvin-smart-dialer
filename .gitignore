@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/.temp/
+*.pem
+*service-account*.json
+.DS_Store
+# generated at deploy time from environment variables
+web/config.js

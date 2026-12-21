@@ -1,0 +1,152 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { COLUMNS, ID_HEADER, a1, canonicalHeader, colLetter, leadCells, parseSheetRow, runImport, runPush, runs } from '../supabase/functions/_shared/sheets.js';
+
+// ---- in-memory stand-ins for Google Sheets and the database
+const colIndex = (L) => [...L].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+function fakeGoogle(tabs) {
+  const calls = { writes: 0, appends: 0 };
+  return {
+    tabs: tabs, calls,
+    async tabs_() {},
+    async read(tab) { return tabs[tab].map((r) => [...r]); },
+    async writeCells(data) {
+      for (const { range, values } of data) {
+        const m = /^'(.*)'!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(range);
+        const [, tab, c1, r1] = m; const sheet = tabs[tab.replace(/''/g, "'")];
+        values.forEach((vals, dy) => vals.forEach((v, dx) => {
+          const row = (sheet[Number(r1) - 1 + dy] ||= []); row[colIndex(c1) + dx] = v;
+        }));
+        calls.writes++;
+      }
+    },
+    async append(tab, rows) { (tabs[tab] ||= []).push(...rows); calls.appends++; },
+    async addTab(t) { tabs[t] = []; },
+  };
+}
+const asGoogle = (tabs) => { const g = fakeGoogle(tabs); g.tabs = async () => ({ title: 'Auto Dialing', tabs: Object.keys(tabs) }); return g; };
+
+function fakeDb(leads = [], events = []) {
+  const db = {
+    leads,
+    async leadIds(tab) { return db.leads.filter((l) => l.sheet_name === tab).map((l) => l.id); },
+    async insertLeads(rows) { db.leads.push(...rows); },
+    async dirtyLeads(limit) { return db.leads.filter((l) => !l.synced_at || l.updated_at > l.synced_at).slice(0, limit); },
+    async markSynced(ls) { for (const l of ls) db.leads.find((x) => x.id === l.id).synced_at = l.updated_at; },
+    async unsyncedEvents() { return events.filter((e) => !e.synced_at); },
+    async markEventsSynced(ids) { events.forEach((e) => { if (ids.includes(e.id)) e.synced_at = 'x'; }); },
+  };
+  return db;
+}
+
+const HEADERS = COLUMNS.map((c) => c[0]);
+const row = (o) => HEADERS.map((h) => o[h] ?? '');
+const workbook = () => ({
+  Arslan: [
+    [...HEADERS],
+    row({ 'Company Name': 'Acme', 'Company Number': '202-555-0101', 'Owner Number': '202-555-0102, 202-555-0103', Industry: 'Media' }),
+    row({ 'Company Name': 'Beta', 'Company Number': '202-555-0104', 'Lead Status': 'Voicemail', Attempts: '2', 'Last Dialed': '2026-12-18T09:30:00Z', 'Phone Number Colors': '{"+12025550104":"green"}' }),
+    [],
+    row({ 'Company Name': 'Gamma', 'Company Number': '202-555-0105' }),
+  ],
+});
+
+// ---- pure helpers
+test('headers: aliases and case/space tolerance', () => {
+  assert.equal(canonicalHeader('Phone Number'), 'Company Number');
+  assert.equal(canonicalHeader('  contact   NAME '), 'Name');
+  assert.equal(canonicalHeader('lead id'), ID_HEADER);
+  assert.equal(canonicalHeader('Job Title'), 'Job Title');
+});
+test('colLetter / a1 / runs', () => {
+  assert.deepEqual([1, 26, 27, 52, 53].map(colLetter), ['A', 'Z', 'AA', 'AZ', 'BA']);
+  assert.equal(a1("Ali's Tab", 'A1'), "'Ali''s Tab'!A1");
+  assert.deepEqual(runs([5, 0, 1, 2, 7, 8]), [[0, 2], [5, 5], [7, 8]]);
+});
+test('parseSheetRow converts types and tolerates junk', () => {
+  const headers = [...HEADERS, ID_HEADER];
+  const { fields, id } = parseSheetRow(headers, row({ 'Company Name': ' Acme ', Attempts: 'x', 'Last Dialed': 'not a date', 'Phone Number Colors': '[1]' }).concat('abc'));
+  assert.equal(fields.company_name, 'Acme'); assert.equal(fields.attempts, 0);
+  assert.equal(fields.last_dialed, null); assert.deepEqual(fields.phone_colors, {}); assert.equal(id, 'abc');
+});
+test('leadCells only touches columns we own', () => {
+  const cells = leadCells(['Note', 'My Own Column', 'Lead Status'], { note: 'n', lead_status: 's' });
+  assert.deepEqual([...cells].sort((a, b) => a[0] - b[0]), [[0, 'n'], [2, 's']]);
+});
+
+// ---- import
+test('import: new rows get stamped with Lead IDs; blank rows and reruns are ignored', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
+  const summary = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.deepEqual(summary.Arslan, { rowsRead: 4, imported: 3 });
+  assert.deepEqual(db.leads.map((l) => l.company_name), ['Acme', 'Beta', 'Gamma']);
+  assert.equal(db.leads[1].attempts, 2); assert.equal(db.leads[1].lead_status, 'Voicemail');
+  assert.deepEqual(db.leads[1].phone_colors, { '+12025550104': 'green' });
+  assert.equal(db.leads[1].last_dialed, '2026-12-18T09:30:00.000Z');
+  assert.equal(tabs.Arslan[0][HEADERS.length], ID_HEADER);
+  assert.deepEqual(tabs.Arslan.slice(1).map((r) => !!r[HEADERS.length]), [true, true, false, true]); // the blank row stays blank
+  assert.equal(tabs.Arslan[1][HEADERS.length], db.leads[0].id);
+  assert.equal((await db.dirtyLeads(10)).length, 0, 'freshly imported rows are not dirty');
+  const again = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.equal(again.Arslan.imported, 0); assert.equal(db.leads.length, 3);
+});
+
+test('import: rows whose ID the database lost are restored with the same ID', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs);
+  await runImport({ db: fakeDb(), google, tabs: ['Arslan'] });
+  const ids = tabs.Arslan.slice(1).map((r) => r[HEADERS.length]).filter(Boolean);
+  const fresh = fakeDb();
+  await runImport({ db: fresh, google, tabs: ['Arslan'] });
+  assert.deepEqual(fresh.leads.map((l) => l.id), ids);
+});
+
+test('import: reports a missing tab and unreadable headers instead of throwing', async () => {
+  const g = asGoogle({ Odd: [['a', 'b'], ['1', '2']] });
+  const s = await runImport({ db: fakeDb(), google: g, tabs: ['Nope', 'Odd'] });
+  assert.match(s.Nope.error, /not found/); assert.match(s.Odd.error, /not recognised/);
+});
+
+// ---- push
+test('push: finds rows by Lead ID even after the team re-sorts the sheet, and keeps their own columns', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
+  await runImport({ db, google, tabs: ['Arslan'] });
+  const W = HEADERS.length;
+  tabs.Arslan[0][W + 1] = 'My Own Column'; tabs.Arslan[1][W + 1] = 'keep me';
+  [tabs.Arslan[1], tabs.Arslan[2]] = [tabs.Arslan[2], tabs.Arslan[1]]; // swap Acme and Beta
+  const acme = db.leads[0];
+  Object.assign(acme, { lead_status: 'Booking', note: 'called back', attempts: 3, updated_at: '2999-01-01T00:00:00.000Z' });
+  const out = await runPush({ db, google });
+  assert.equal(out.updated, 1); assert.equal(out.appended, 0);
+  const sheetRow = tabs.Arslan.find((r) => r[W] === acme.id);
+  assert.equal(sheetRow[HEADERS.indexOf('Lead Status')], 'Booking');
+  assert.equal(sheetRow[HEADERS.indexOf('Note')], 'called back');
+  assert.equal(sheetRow[HEADERS.indexOf('Attempts')], 3);
+  assert.equal(sheetRow[W + 1], 'keep me', 'columns the team added are not overwritten');
+  assert.equal((await db.dirtyLeads(10)).length, 0, 'marked synced afterwards');
+});
+
+test('push: appends leads that are not in the sheet; rejects a tab without Lead IDs', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
+  await runImport({ db, google, tabs: ['Arslan'] });
+  db.leads.push({ id: 'new-1', sheet_name: 'Arslan', company_name: 'Delta', company_number: '202-555-0199', attempts: 0, phone_colors: {}, updated_at: '2999', synced_at: null });
+  const out = await runPush({ db, google });
+  assert.equal(out.appended, 1);
+  const last = tabs.Arslan.at(-1);
+  assert.equal(last[0], 'Delta'); assert.equal(last[HEADERS.length], 'new-1');
+
+  const bare = asGoogle({ Plain: [[...HEADERS], row({ 'Company Name': 'X' })] });
+  const db2 = fakeDb([{ id: 'p1', sheet_name: 'Plain', company_name: 'X', attempts: 0, phone_colors: {}, updated_at: '2999', synced_at: null }]);
+  const o2 = await runPush({ db: db2, google: bare });
+  assert.match(o2.errors.Plain, /Run Import first/);
+  assert.equal(db2.leads[0].synced_at, null, 'nothing was marked synced');
+});
+
+test('push: call events go to a CallEvents tab', async () => {
+  const book = { Arslan: [[...HEADERS, ID_HEADER]] };
+  const google = asGoogle(book);
+  const events = [{ id: 1, received_at: 't', event_id: 'e', call_id: 'c', event_type: 'Call', from_number: '+1', to_number: '+2' }];
+  const out = await runPush({ db: fakeDb([], events), google });
+  assert.equal(out.callEvents, 1);
+  assert.equal(book.CallEvents[0][0], 'Received At');
+  assert.equal(book.CallEvents[1][2], 'c');
+});

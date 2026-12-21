@@ -1,0 +1,9 @@
+project_id = "elvin-smart-dialer"
+
+# JWTs are verified inside the function (works with both legacy and new Supabase signing keys);
+# the webhook authenticates with its own secret.
+[functions.api]
+verify_jwt = false
+
+[functions.mightycall-webhook]
+verify_jwt = false

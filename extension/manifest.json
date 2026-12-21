@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "Elvin Smart Dialer Bridge",
+  "version": "2.4.0",
+  "minimum_chrome_version": "119",
+  "permissions": [
+    "scripting",
+    "storage",
+    "tabCapture",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://script.google.com/*",
+    "https://*.googleusercontent.com/*",
+    "https://*.netlify.app/*",
+    "https://mightycall.com/*",
+    "https://*.mightycall.com/*"
+  ],
+  "action": {
+    "default_title": "Pair with this dashboard"
+  },
+  "options_page": "mic-setup.html",
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.googleusercontent.com/*",
+        "https://*.netlify.app/*"
+      ],
+      "js": [
+        "dashboard-content.js"
+      ],
+      "all_frames": true,
+      "match_origin_as_fallback": true,
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://mightycall.com/*",
+        "https://*.mightycall.com/*"
+      ],
+      "js": [
+        "mightycall-content.js"
+      ],
+      "all_frames": true
+    }
+  ]
+}

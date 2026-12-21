@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+<title>Elvin Smart Dialer</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body data-theme="light">
+<script src="js/theme.js"></script>
+<div class="grain" aria-hidden="true"></div>
+<noscript>Elvin Smart Dialer needs JavaScript.</noscript>
+
+<!-- ============ SIGN IN ============ -->
+<main class="login" id="loginScreen" hidden>
+  <div class="login-wrap">
+    <div class="login-hero">
+      <span class="eyebrow">Elvin Smart Dialer</span>
+      <h1>Every call,<br>one calm screen.</h1>
+      <p>Pick your profile, sign in, and the queue is ready. Leads, outcomes, and caller IDs stay in sync for the whole team.</p>
+    </div>
+    <div class="bezel">
+      <div class="bezel-core login-card">
+        <h2 class="h-login">Sign in</h2>
+        <label class="login-field field-label" for="loginUser">Profile</label>
+        <select id="loginUser" class="login-input" aria-label="Select your profile"></select>
+        <label class="login-field field-label" for="loginPassword">Password</label>
+        <input id="loginPassword" class="info-edit-input login-input" type="password" autocomplete="current-password" placeholder="Enter your password">
+        <div class="login-error" id="loginError" role="alert"></div>
+        <button class="btn btn-ink lg" id="loginBtn" type="button"><span class="lbl">Sign in to Dialer</span><span class="cap"><svg class="icon"><use href="icons.svg#i-arrow-up-right"/></svg></span></button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<!-- ============ APP ============ -->
+<div class="app" id="app">
+  <header class="island">
+    <div class="island-pill">
+      <div class="brand"><span class="logo">E</span><span>Elvin</span></div>
+      <nav class="tabs" role="tablist" aria-label="Sections">
+        <button class="tab" id="tabDialer" role="tab" aria-selected="true" aria-controls="view-dialer" data-view="dialer" type="button">Dialer</button>
+        <button class="tab" id="tabSupervisor" role="tab" aria-selected="false" aria-controls="view-supervisor" data-view="supervisor" type="button" hidden>Supervisor</button>
+      </nav>
+      <span class="sep"></span>
+      <button class="icon-btn" id="themeToggleBtn" type="button" aria-label="Switch to night mode"><svg class="icon"><use href="icons.svg#i-moon"/></svg></button>
+      <div class="user-chip">
+        <span class="avatar" id="userInitials">–</span>
+        <span class="who" id="userChipName"></span>
+        <button class="icon-btn" id="logoutBtn" type="button" aria-label="Log out" title="Log out"><svg class="icon"><use href="icons.svg#i-sign-out"/></svg></button>
+      </div>
+      <button class="burger" id="burgerBtn" type="button" aria-label="Menu" aria-expanded="false" aria-controls="mobileMenu"><span></span><span></span></button>
+    </div>
+  </header>
+
+  <div class="menu" id="mobileMenu" aria-hidden="true">
+    <div class="menu-item" data-i="0"><button type="button" data-view="dialer">Dialer <small>Queue &amp; calls</small></button></div>
+    <div class="menu-item" data-i="1" id="menuSupervisorItem" hidden><button type="button" data-view="supervisor">Supervisor <small>Caller IDs &amp; backup</small></button></div>
+    <div class="menu-item" data-i="2"><button type="button" id="menuThemeBtn">Theme <small>Day / night</small></button></div>
+    <div class="menu-item" data-i="3"><button type="button" id="menuLogoutBtn">Log out <small id="menuUserName"></small></button></div>
+  </div>
+
+  <main class="views">
+    <!-- ---------- DIALER ---------- -->
+    <section class="view" id="view-dialer" role="tabpanel" aria-labelledby="tabDialer">
+      <div class="bezel reveal" data-i="0">
+        <div class="bezel-core strip-core">
+          <div class="seg" role="group" aria-label="Dialing queue">
+            <button class="seg-btn active" id="newDialingModeBtn" type="button" aria-pressed="true">New Dialing</button>
+            <button class="seg-btn" id="voicemailDialingModeBtn" type="button" aria-pressed="false">Voicemail Dialing</button>
+          </div>
+          <span class="pill" id="sheetPill">Connecting…</span>
+          <span class="pill" id="extensionPill">Extension not checked</span>
+          <span class="pill" id="callPill">No active call</span>
+          <div class="strip-info">
+            <div class="session-who"><strong id="activeUserName">User</strong> · <span id="activeUserRole">Team member</span> · List: <span id="activeSheetName">–</span></div>
+            <span class="small toolbar-status" id="queueStatus">Loading queue…</span>
+          </div>
+          <div class="strip-group">
+            <button class="btn sm btn-info" id="startTranscriptBtn" type="button" disabled><svg class="icon"><use href="icons.svg#i-microphone"/></svg>Start transcript</button>
+            <button class="btn sm btn-bad" id="stopTranscriptBtn" type="button" disabled><svg class="icon"><use href="icons.svg#i-stop"/></svg>Stop</button>
+            <span class="top-transcript-status" id="transcriptStatus" title="Transcript status">Transcript off</span>
+          </div>
+          <div class="strip-group">
+            <button class="btn sm" id="undoActionBtn" type="button" disabled title="Undo last saved outcome (Alt+Shift+Z)"><svg class="icon"><use href="icons.svg#i-arrow-counter-clockwise"/></svg>Undo</button>
+            <button class="btn sm" id="refreshBtn" type="button" title="Refresh (Alt+Shift+R)"><svg class="icon"><use href="icons.svg#i-arrows-clockwise"/></svg>Refresh</button>
+            <button class="btn sm" id="checkExtensionBtn" type="button"><svg class="icon"><use href="icons.svg#i-plugs-connected"/></svg>Extension</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="workspace">
+        <div class="bezel lead-shell reveal" data-i="1">
+          <section class="bezel-core lead-card" id="leadCard" aria-label="Current lead">
+            <div class="lead-top">
+              <span class="eyebrow">Current prospect</span>
+              <span class="pill" id="leadStatus">Loading</span>
+            </div>
+            <div id="leadContent" class="empty"><div><b>Loading your queue…</b>Fetching the next lead.</div></div>
+          </section>
+        </div>
+
+        <aside class="side">
+          <div class="bezel reveal" data-i="2">
+            <div class="bezel-core stats">
+              <div class="stat"><span>Total</span><strong id="total">0</strong></div>
+              <div class="stat"><span>Dialed</span><strong id="dialed">0</strong></div>
+              <div class="stat"><span>Remaining</span><strong id="remaining">0</strong></div>
+            </div>
+          </div>
+          <div class="bezel reveal" data-i="3">
+            <section class="bezel-core panel">
+              <h3 class="panel-title">Call notes &amp; transcript</h3>
+              <textarea id="notes" class="notes" placeholder="Transcript or call notes…" disabled></textarea>
+              <div class="desc-workflow" id="descriptionWorkflow">
+                <select id="descriptionOutcomeSelect" disabled aria-label="Description outcome">
+                  <option value="">Choose outcome…</option>
+                  <option value="Send Email 1">Send Email 1</option>
+                  <option value="Send Email 2">Send Email 2</option>
+                  <option value="Send Email 3">Send Email 3</option>
+                  <option value="Booking">Booking</option>
+                  <option value="Not Interested">Not Interested</option>
+                </select>
+                <button class="btn btn-go" id="generateDescriptionBtn" type="button" hidden disabled><svg class="icon"><use href="icons.svg#i-sparkle"/></svg>Generate description</button>
+                <button class="btn btn-go" id="saveDescriptionBtn" type="button" hidden disabled><svg class="icon"><use href="icons.svg#i-floppy-disk"/></svg>Save &amp; next</button>
+              </div>
+              <div class="small mt6" id="aiStatus"></div>
+              <div class="small" id="noteStatus">No lead selected</div>
+            </section>
+          </div>
+          <div class="bezel reveal" data-i="4">
+            <section class="bezel-core panel">
+              <div class="panel-head">
+                <h3 class="panel-title">Up next</h3>
+                <button class="btn sm btn-info" id="importLeadsBtn" type="button" title="Pull new leads from your Google Sheet tab"><svg class="icon"><use href="icons.svg#i-cloud-arrow-down"/></svg>Import new leads</button>
+              </div>
+              <div class="queue-list" id="queueList"></div>
+            </section>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ---------- SUPERVISOR ---------- -->
+    <section class="view" id="view-supervisor" role="tabpanel" aria-labelledby="tabSupervisor" hidden>
+      <div class="sup-head">
+        <div>
+          <span class="eyebrow">Supervisor</span>
+          <h2>Who dials from which number</h2>
+          <p>Choose the MightyCall business numbers each person may use as their caller ID. Agents only ever see, and can only dial from, the numbers assigned here.</p>
+        </div>
+        <button class="btn btn-ink" id="supRefreshBtn" type="button"><span class="lbl">Refresh</span><span class="cap"><svg class="icon"><use href="icons.svg#i-arrows-clockwise"/></svg></span></button>
+      </div>
+      <div class="sup-grid">
+        <div class="sup-main" id="supAgents" aria-live="polite"></div>
+        <aside class="sup-side">
+          <div class="bezel"><section class="bezel-core panel">
+            <h3 class="panel-title"><svg class="icon"><use href="icons.svg#i-phone-call"/></svg>Business numbers</h3>
+            <div id="supNumbers" class="small">Loading…</div>
+          </section></div>
+          <div class="bezel"><section class="bezel-core panel">
+            <h3 class="panel-title"><svg class="icon"><use href="icons.svg#i-database"/></svg>Data &amp; Google Sheets backup</h3>
+            <div class="small">Supabase is the live database. The Sheet is your backup and the place to add new leads.</div>
+            <div class="sync-actions">
+              <button class="btn sm btn-info" id="supImportBtn" type="button"><svg class="icon"><use href="icons.svg#i-cloud-arrow-down"/></svg>Import new leads</button>
+              <button class="btn sm btn-info" id="supPushBtn" type="button"><svg class="icon"><use href="icons.svg#i-cloud-arrow-up"/></svg>Back up now</button>
+            </div>
+            <div id="supSyncStatus" class="small"></div>
+          </section></div>
+          <div class="bezel"><section class="bezel-core panel">
+            <h3 class="panel-title between"><span class="row8"><svg class="icon"><use href="icons.svg#i-pulse"/></svg>System check</span>
+              <button class="btn sm" id="supHealthBtn" type="button">Run</button></h3>
+            <div class="health" id="supHealth"><div class="small">Run the check to verify MightyCall, Deepgram, Groq and Google Sheets.</div></div>
+          </section></div>
+        </aside>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="phone-color-popover" id="phoneColorPopover" role="group" aria-label="Set phone number colour" hidden>
+  <span class="phone-color-popover-label">NUMBER COLOUR</span>
+  <button type="button" class="phone-color-option" data-global-phone-color="orange" title="Orange" aria-label="Orange"></button>
+  <button type="button" class="phone-color-option" data-global-phone-color="green" title="Green" aria-label="Green"></button>
+  <button type="button" class="phone-color-option" data-global-phone-color="red" title="Red" aria-label="Red"></button>
+  <button type="button" class="phone-color-option" data-global-phone-color="blue" title="Blue" aria-label="Blue"></button>
+  <button type="button" class="btn sm btn-ghost" data-global-phone-color="clear">Clear</button>
+</div>
+
+<script src="config.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="js/api.js"></script>
+<script src="js/app.js"></script>
+<script src="js/supervisor.js"></script>
+</body>
+</html>

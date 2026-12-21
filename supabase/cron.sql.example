@@ -1,0 +1,16 @@
+-- OPTIONAL: every 10 minutes, import new leads from the Sheet AND back changes up to it.
+-- With this on, agents rarely need the Import button: new leads appear on their own.
+-- Run in the Supabase SQL editor after deploying the `api` function and setting CRON_SECRET.
+-- Replace <PROJECT-REF> and <CRON_SECRET>. Enable the pg_cron and pg_net extensions first (Dashboard > Database > Extensions).
+select cron.schedule(
+  'elvin-sheets-backup',
+  '*/10 * * * *',
+  $$
+  select net.http_post(
+    url     := 'https://<PROJECT-REF>.supabase.co/functions/v1/api',
+    headers := jsonb_build_object('content-type', 'application/json', 'x-cron-secret', '<CRON_SECRET>'),
+    body    := jsonb_build_object('action', 'cronSync')
+  );
+  $$
+);
+-- Remove it later with:  select cron.unschedule('elvin-sheets-backup');

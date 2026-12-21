@@ -1,0 +1,22 @@
+{
+  "name": "elvin-smart-dialer",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Elvin Smart Dialer: Supabase backend, Netlify frontend, Google Sheets backup.",
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\"",
+    "test:sql": "bash tests/sql/run.sh",
+    "build": "node scripts/write-config.mjs",
+    "users": "node scripts/users.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "jsdom": "^31.3.0",
+    "pg": "^8.23.1",
+    "supabase": "^3.7.0"
+  }
+}
