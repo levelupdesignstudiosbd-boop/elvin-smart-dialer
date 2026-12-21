@@ -173,18 +173,23 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
     return { success: true, lead, callEnded: true, callId, callStatus, duration: match.duration || '' };
   },
 
+  async endCall(c, [row]) {
+    const lead = await c.rpc('dialer_end_call', { p_seq: row });
+    return { success: true, lead, callEnded: true, message: 'Call ended. You can now dial another number for this lead.' };
+  },
+
   createDeepgramToken: () => deepgramToken(),
   generateCallDescription: (_c, [transcript]) => generateDescription(transcript),
 
-  // An agent pulls new leads from THEIR OWN Sheet tab only (never overwrites; Import only adds unknown rows).
+  // An agent syncs new and changed rows from THEIR OWN Sheet tab only; unsynced app edits are protected.
   async importMyLeads(c) {
-    const since = new Date(Date.now() - 15_000).toISOString(); // protects the Google API quota from repeated clicks
+    const since = new Date(Date.now() - 5_000).toISOString(); // brief click debounce; scheduled imports now run every 15 seconds
     const { data: recent } = await svc.from('sync_runs').select('id').eq('kind', 'import').gt('started_at', since).limit(1);
     if (recent?.length) throw new Error('Leads were just imported. Wait a few seconds and try again.');
     const summary: any = await recordRun('import', () => runImport({ db: syncDb, google, tabs: [c.user.sheet_name] }));
     const tab = summary[c.user.sheet_name] ?? {};
     if (tab.error) throw new Error(`${c.user.sheet_name}: ${tab.error}`);
-    return { success: true, imported: tab.imported ?? 0, rowsRead: tab.rowsRead ?? 0 };
+    return { success: true, imported: tab.imported ?? 0, updated: tab.updated ?? 0, rowsRead: tab.rowsRead ?? 0 };
   },
 
   // ---- supervisor

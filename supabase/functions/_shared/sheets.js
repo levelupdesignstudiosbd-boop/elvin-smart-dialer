@@ -1,6 +1,6 @@
 // Google Sheets <-> Supabase sync.
-//   import: rows without a Lead ID (new leads) -> Supabase, then the Sheet is stamped with the new IDs.
-//           Rows whose ID is unknown to the database are restored (disaster recovery). Known rows are never overwritten.
+//   import: new Sheet rows -> Supabase; edits to existing rows are accepted only when the DB copy is already synced.
+//           Unsynced dashboard edits win and are pushed back to the Sheet. Missing DB rows with IDs are restored.
 //   push:   leads changed in Supabase -> their Sheet row (found by Lead ID, so sorting/inserting rows is safe).
 // Supabase is the source of truth; edits made to EXISTING rows in the Sheet are overwritten by the next push.
 // Plain ES module: Deno (edge) + Node (tests).
@@ -59,6 +59,31 @@ function cellValue(kind, v) {
   return v ?? '';
 }
 
+
+// Compare values in the Sheet's display format with the corresponding database fields.
+function stableJson(value) {
+  if (Array.isArray(value)) return value.map(stableJson);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableJson(value[key])]));
+  }
+  return value;
+}
+function sameSheetValue(kind, sheetValue, dbValue) {
+  if (kind === 'int') return (Number.parseInt(sheetValue, 10) || 0) === (Number(dbValue) || 0);
+  if (kind === 'ts') {
+    const stamp = (value) => {
+      if (!value) return '';
+      const parsed = Date.parse(value);
+      return Number.isFinite(parsed) ? String(parsed) : String(value);
+    };
+    return stamp(sheetValue) === stamp(dbValue);
+  }
+  if (kind === 'json') return JSON.stringify(stableJson(sheetValue || {})) === JSON.stringify(stableJson(dbValue || {}));
+  return String(sheetValue ?? '').trim() === String(dbValue ?? '').trim();
+}
+function sameSheetFields(fields, lead) {
+  return COLUMNS.every(([, column, kind]) => sameSheetValue(kind, fields[column], lead[column]));
+}
 /** Cells we own on one lead: Map(column index -> value). Columns the team added themselves are never touched. */
 export function leadCells(headers, lead) {
   const cells = new Map();
@@ -146,7 +171,7 @@ export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
 }
 
 // ---------------------------------------------------------------- sync runs
-// db = { leadIds(tab), insertLeads(rows), dirtyLeads(limit), markSynced(leads), unsyncedEvents(limit), markEventsSynced(ids) }
+// db = { leadsForTab(tab), insertLeads(rows), updateLeadsFromSheet(rows), dirtyLeads(limit), markSynced(leads), unsyncedEvents(limit), markEventsSynced(ids) }
 
 export async function runImport({ db, google, tabs }) {
   const summary = {};
@@ -163,24 +188,36 @@ export async function runImport({ db, google, tabs }) {
       idCol = headers.length; headers.push(ID_HEADER);
       await google.writeCells([{ range: a1(tab, `${colLetter(idCol + 1)}1`), values: [[ID_HEADER]] }]);
     }
-    const known = new Set(await db.leadIds(tab));
+    const existingRows = await db.leadsForTab(tab);
+    const known = new Map(existingRows.map((lead) => [String(lead.id), lead]));
     const stamp = new Date().toISOString();
-    const fresh = []; const ids = [];
+    const fresh = []; const updates = []; const ids = [];
     for (const row of values.slice(1)) {
       const { fields, id } = parseSheetRow(headers, row);
       const blank = !fields.company_name && !fields.company_number && !fields.owner_number;
-      if (blank || (id && known.has(id))) { ids.push(id); continue; }
+      if (blank) { ids.push(id); continue; }
+      if (id && known.has(id)) {
+        const existingLead = known.get(id);
+        ids.push(id);
+        const dbIsSynced = Boolean(existingLead.synced_at) &&
+          Date.parse(existingLead.updated_at) <= Date.parse(existingLead.synced_at);
+        // Do not overwrite app changes that have not yet reached the Sheet.
+        if (dbIsSynced && !sameSheetFields(fields, existingLead)) updates.push({ id, sheet_name: tab, fields });
+        continue;
+      }
       const newId = isUuid(id) ? id : crypto.randomUUID();
-      // updated_at == synced_at: the row was just read from the Sheet, so it is not dirty.
+      // A missing DB row with a valid Lead ID is restored; unknown Sheet rows receive a new ID.
       fresh.push({ id: newId, sheet_name: tab, ...fields, updated_at: stamp, synced_at: stamp });
       ids.push(newId);
     }
     for (let i = 0; i < fresh.length; i += 200) await db.insertLeads(fresh.slice(i, i + 200));
+    let updated = 0;
+    for (let i = 0; i < updates.length; i += 100) updated += await db.updateLeadsFromSheet(updates.slice(i, i + 100));
     if (fresh.length) {
       const L = colLetter(idCol + 1);
       await google.writeCells([{ range: a1(tab, `${L}2:${L}${ids.length + 1}`), values: ids.map((x) => [x]) }]);
     }
-    summary[tab] = { rowsRead: values.length - 1, imported: fresh.length };
+    summary[tab] = { rowsRead: values.length - 1, imported: fresh.length, updated };
   }
   return summary;
 }
@@ -239,15 +276,20 @@ export async function runPush({ db, google, maxRounds = 5 }) {
 export function supabaseSyncDb(svc) {
   const fail = (e) => { if (e) throw new Error(e.message); };
   return {
-    async leadIds(tab) {
-      const ids = [];
+    async leadsForTab(tab) {
+      const rows = [];
       for (let from = 0; ; from += 1000) {
-        const { data, error } = await svc.from('leads').select('id').eq('sheet_name', tab).order('seq').range(from, from + 999);
-        fail(error); ids.push(...data.map((r) => r.id));
-        if (data.length < 1000) return ids;
+        const { data, error } = await svc.from('leads').select('*').eq('sheet_name', tab).order('seq').range(from, from + 999);
+        fail(error); rows.push(...data);
+        if (data.length < 1000) return rows;
       }
     },
     async insertLeads(rows) { fail((await svc.from('leads').insert(rows)).error); },
+    async updateLeadsFromSheet(rows) {
+      const { data, error } = await svc.rpc('sync_import_sheet_updates', { p_rows: rows });
+      fail(error);
+      return Number(data) || 0;
+    },
     async dirtyLeads(limit) { const { data, error } = await svc.rpc('sync_dirty_leads', { p_limit: limit }); fail(error); return data; },
     async markSynced(leads) {
       fail((await svc.rpc('sync_mark_synced', { p_ids: leads.map((l) => l.id), p_stamps: leads.map((l) => l.updated_at) })).error);

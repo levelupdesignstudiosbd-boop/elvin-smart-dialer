@@ -29,8 +29,22 @@ const asGoogle = (tabs) => { const g = fakeGoogle(tabs); g.tabs = async () => ({
 function fakeDb(leads = [], events = []) {
   const db = {
     leads,
-    async leadIds(tab) { return db.leads.filter((l) => l.sheet_name === tab).map((l) => l.id); },
+    async leadsForTab(tab) { return db.leads.filter((l) => l.sheet_name === tab); },
     async insertLeads(rows) { db.leads.push(...rows); },
+    async updateLeadsFromSheet(rows) {
+      let updated = 0;
+      for (const item of rows) {
+        const lead = db.leads.find((l) => l.id === item.id && l.sheet_name === item.sheet_name);
+        const dbIsSynced = lead && lead.synced_at && Date.parse(lead.updated_at) <= Date.parse(lead.synced_at);
+        if (!dbIsSynced) continue;
+        Object.assign(lead, item.fields);
+        const stamp = new Date().toISOString();
+        lead.updated_at = stamp;
+        lead.synced_at = stamp;
+        updated++;
+      }
+      return updated;
+    },
     async dirtyLeads(limit) { return db.leads.filter((l) => !l.synced_at || l.updated_at > l.synced_at).slice(0, limit); },
     async markSynced(ls) { for (const l of ls) db.leads.find((x) => x.id === l.id).synced_at = l.updated_at; },
     async unsyncedEvents() { return events.filter((e) => !e.synced_at); },
@@ -78,7 +92,7 @@ test('leadCells only touches columns we own', () => {
 test('import: new rows get stamped with Lead IDs; blank rows and reruns are ignored', async () => {
   const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
   const summary = await runImport({ db, google, tabs: ['Arslan'] });
-  assert.deepEqual(summary.Arslan, { rowsRead: 4, imported: 3 });
+  assert.deepEqual(summary.Arslan, { rowsRead: 4, imported: 3, updated: 0 });
   assert.deepEqual(db.leads.map((l) => l.company_name), ['Acme', 'Beta', 'Gamma']);
   assert.equal(db.leads[1].attempts, 2); assert.equal(db.leads[1].lead_status, 'Voicemail');
   assert.deepEqual(db.leads[1].phone_colors, { '+12025550104': 'green' });
@@ -88,7 +102,27 @@ test('import: new rows get stamped with Lead IDs; blank rows and reruns are igno
   assert.equal(tabs.Arslan[1][HEADERS.length], db.leads[0].id);
   assert.equal((await db.dirtyLeads(10)).length, 0, 'freshly imported rows are not dirty');
   const again = await runImport({ db, google, tabs: ['Arslan'] });
-  assert.equal(again.Arslan.imported, 0); assert.equal(db.leads.length, 3);
+  assert.equal(again.Arslan.imported, 0); assert.equal(again.Arslan.updated, 0); assert.equal(db.leads.length, 3);
+});
+
+test('import: existing Sheet edits update clean DB rows but never overwrite unsynced app edits', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
+  await runImport({ db, google, tabs: ['Arslan'] });
+  const industryCol = HEADERS.indexOf('Industry');
+  tabs.Arslan[1][industryCol] = 'Healthcare';
+  const sheetUpdate = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.equal(sheetUpdate.Arslan.imported, 0);
+  assert.equal(sheetUpdate.Arslan.updated, 1);
+  assert.equal(db.leads[0].industry, 'Healthcare');
+  assert.equal((await db.dirtyLeads(10)).length, 0, 'Sheet changes are marked synced');
+
+  db.leads[0].industry = 'Dashboard edit';
+  db.leads[0].updated_at = '2999-01-01T00:00:00.000Z';
+  db.leads[0].synced_at = '2000-01-01T00:00:00.000Z';
+  tabs.Arslan[1][industryCol] = 'Stale Sheet edit';
+  const protectedUpdate = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.equal(protectedUpdate.Arslan.updated, 0);
+  assert.equal(db.leads[0].industry, 'Dashboard edit', 'unsynced dashboard edits take priority');
 });
 
 test('import: rows whose ID the database lost are restored with the same ID', async () => {

@@ -850,6 +850,7 @@ setBusy(true);
 try {
 const result = await extensionCall("HANGUP_COORDS");
 if (!result || !result.ok) throw new Error(result && result.error ? result.error : "Could not send Hang Up to MightyCall.");
+await serverCall("smartDialerEndCall", state.lead.rowNumber);
 await markCallEnded("Dashboard Hang Up");
 toast("Call ended. You can choose another number on this lead or press Next when finished.");
 } catch (err) {
@@ -1014,7 +1015,12 @@ try {
 const result = await serverCall("smartDialerImportMyLeads");
 // Never replace a lead the agent is working on: refresh counters and the preview, and open a lead only if none is shown.
 if (state.lead) await refreshStatsOnly(); else await loadState(0);
-toast(result.imported ? result.imported + " new lead" + (result.imported === 1 ? "" : "s") + " imported into your queue." : "No new leads found in your Google Sheet tab.");
+const imported = Number(result.imported) || 0;
+const updated = Number(result.updated) || 0;
+const changes = [];
+if (imported) changes.push(imported + " new lead" + (imported === 1 ? "" : "s") + " imported");
+if (updated) changes.push(updated + " existing lead" + (updated === 1 ? "" : "s") + " updated from Sheets");
+toast(changes.length ? changes.join(" · ") : "Your Google Sheet is already up to date.");
 } catch (err) {
 toast(err.message || "Could not import leads.");
 } finally {
@@ -1086,12 +1092,11 @@ renderQueue(data.leads || []);
 }
 
 // Pick up leads imported from Google Sheets without replacing the lead currently on screen.
-const QUEUE_AUTO_REFRESH_MS = 15000;
+const QUEUE_AUTO_REFRESH_MS = 5000;
 function canAutoRefreshQueue() {
+// This refresh only updates stats and the upcoming queue; it never replaces the active lead.
 return Boolean(state.userProfile) && document.visibilityState === "visible" &&
-!state.busy && !state.callStarted && !state.callEnded && !state.pendingDisposition &&
-!state.aiSummaryPendingSave && !state.contactDirty && !state.notesDirty &&
-!state.queueAdvancing && !state.importing && !state.transcriptStopping;
+!state.busy && !state.callStarted && !state.queueAdvancing && !state.importing && !state.transcriptStopping;
 }
 async function refreshQueueAutomatically() {
 if (!canAutoRefreshQueue() || state.queueRefreshInFlight) return;
