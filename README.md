@@ -84,14 +84,14 @@ Deploy. Then lock the API to your site: `supabase secrets set ALLOWED_ORIGINS=ht
 `extension/` is the same bridge with Netlify support. In `chrome://extensions` → **Load unpacked** (or **Reload** if already loaded) → open the dashboard → click the extension icon → **Pair this dashboard** → reload the tab. Pairing is tied to the exact site address. Using a custom domain? See the note at the top of `extension/README.md`.
 
 ### 8. Optional
-* **Automatic import + backup every 10 min**: `supabase/cron.sql.example`. New leads then appear in agents' queues without anyone pressing a button.
+* **Automatic sync**: this live project imports new and changed Sheet rows every 15 seconds and backs up dashboard edits every minute. `supabase/cron.sql.example` is an optional 10-minute combined fallback for a separate installation.
 * **MightyCall webhook**: register `https://<ref>.supabase.co/functions/v1/mightycall-webhook?key=<MIGHTYCALL_WEBHOOK_SECRET>`. Events land in the `call_events` table and the `CallEvents` tab.
 
 ## How the Google Sheet works now
 **Supabase is the live database. The Sheet is a mirror and your lead-intake form.**
-* **Add leads**: type or paste them into the tab (leave `Lead ID` empty). Then an **agent** presses **Import new leads** (Up next panel) to pull in *their own tab*, or a **supervisor** presses it in the Supervisor tab to import *every* tab. It only adds rows it hasn't seen, never overwrites. With the optional cron job (step 8) this happens automatically every 10 minutes.
-* **Backup**: **Back up now** (or the cron job) writes every change to its row, found by `Lead ID`, so sorting or inserting rows is safe. Columns *you* add to the tab are never touched.
-* **Edit existing leads in the app**, not in the Sheet: the next backup overwrites Sheet edits to rows that already exist.
+* **Add or edit leads**: add new rows with `Lead ID` empty, or edit existing Sheet rows. Imports run every 15 seconds and the open dashboard queue refreshes every 5 seconds. Sheet edits are accepted only when the database copy has no unsynced app changes.
+* **Backup**: dashboard edits are written back to each Sheet row every minute, matched by `Lead ID`, so sorting or inserting rows is safe. Columns *you* add to the tab are never touched.
+* **Conflict rule**: unsynced dashboard changes take priority over Sheet edits. Once the dashboard change has been backed up, a later Sheet edit can update the dashboard again.
 * **Disaster recovery**: if the database were ever lost, Import re-creates every row from the Sheet with its original ID, statuses and attempts.
 
 ## Differences you should know about

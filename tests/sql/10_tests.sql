@@ -119,6 +119,15 @@ begin
   perform t_eq('apply: duration', lead ->> 'callDuration', '73');
   perform t_eq('apply: call id', lead ->> 'callId', 'call-1');
   perform t_eq('poll: done after apply', (public.dialer_poll_context(l1) ->> 'done')::boolean, true);
+  -- A completed call may be redialled by this agent while the same lead outcome is pending.
+  r := public.dialer_claim_call(l1, '202-555-0101', 'new');
+  perform t_eq('same lead can be redialed after hangup', r ->> 'to', '+12025550101');
+  perform public.dialer_mark_call_started(l1, '+13055550000', 'call-2');
+  perform t_eq('attempts count the second number call', (select attempts from public.leads where seq = l1), 2);
+  perform t_as(arslan);
+  perform t_fails('second concurrent call is still blocked', format('select public.dialer_claim_call(%s, ''202-555-0102'', ''new'')', l1), 'already has a call in progress');
+  lead := public.dialer_end_call(l1);
+  perform t_eq('manual hang up clears in-progress status', lead ->> 'status', 'Call Ended');
   perform t_su();
 end $t$;
 
