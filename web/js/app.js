@@ -135,15 +135,18 @@ voicemailModeButton.disabled = modeLocked || state.queueMode === "voicemail";
 }
 const canDial = hasLead && state.extReady && Boolean(state.selectedCallerId) &&
 Boolean(state.selectedLeadPhone) && !state.callerIdsLoading && !state.busy &&
-!state.callStarted && !state.callEnded;
+!state.callStarted && !state.pendingDisposition && !state.aiSummaryPendingSave &&
+!state.transcriptStopping;
 const dial = $("dialBtn");
 if (dial) dial.disabled = !canDial;
 const callerSelect = $("callerIdSelect");
-if (callerSelect) callerSelect.disabled = state.callerIdsLoading || state.busy || state.callStarted || state.callEnded || !state.callerIds.length;
+if (callerSelect) callerSelect.disabled = state.callerIdsLoading || state.busy || state.callStarted ||
+Boolean(state.pendingDisposition) || state.aiSummaryPendingSave || !state.callerIds.length;
 document.querySelectorAll("[data-lead-phone]").forEach(button => {
 const optionIsValid = Array.isArray(state.lead && state.lead.phoneOptions) &&
 state.lead.phoneOptions.some(item => String(item.number || "").trim() === button.dataset.leadPhone && item.normalized);
-button.disabled = !optionIsValid || state.busy || state.callStarted || state.callEnded;
+button.disabled = !optionIsValid || state.busy || state.callStarted ||
+Boolean(state.pendingDisposition) || state.aiSummaryPendingSave;
 button.classList.toggle("selected", button.dataset.leadPhone === state.selectedLeadPhone);
 });
 const answer = $("answerBtn");
@@ -352,7 +355,8 @@ $("saveLeadChangesBtn").addEventListener("click", saveCurrentLeadChanges);
 updateButtons();
 }
 function selectLeadPhone(phone) {
-if (!state.lead || state.busy || state.callStarted || state.callEnded) return;
+if (!state.lead || state.busy || state.callStarted || state.pendingDisposition ||
+state.aiSummaryPendingSave || state.transcriptStopping) return;
 // A picker belongs to one number only. Close it before changing the active dial target.
 closePhoneColorPopover();
 const selected = String(phone || '').trim();
@@ -575,7 +579,7 @@ renderCallerIdSelect();
 }
 async function changeCallerId() {
 const select = $("callerIdSelect");
-if (!select || state.busy || state.callStarted || state.callEnded) {
+if (!select || state.busy || state.callStarted || state.pendingDisposition || state.aiSummaryPendingSave) {
 renderCallerIdSelect();
 return;
 }
@@ -763,7 +767,12 @@ toast(err.message);
 }
 }
 async function dialCurrentLead() {
-if (!state.lead || state.busy || state.callStarted || state.callEnded) return;
+if (!state.lead || state.busy || state.callStarted || state.pendingDisposition ||
+state.aiSummaryPendingSave || state.transcriptStopping) return;
+const continuingSameLead = Boolean(state.callEnded);
+const previousLeadNotes = continuingSameLead
+? String($("notes").value || state.transcriptText || "").trim()
+: "";
 if (!state.extReady) {
 await checkExtension();
 if (!state.extReady) {
@@ -772,13 +781,10 @@ return;
 }
 }
 setBusy(true);
-state.transcriptText = "";
-state.transcriptInterim = "";
 state.captureLeadAudio = false;
 if (state.lead && Number(state.lead.rowNumber) === Number(state.correctedOutcomeRow)) state.correctedOutcomeRow = null;
 state.aiSummaryPendingSave = false;
 state.descriptionOutcome = "";
-$("notes").value = "";
 setCallPill("Starting call…", "warn");
 if (state.transcriptActive) $("aiStatus").textContent = "Daily Deepgram session is running. Audio will be attached to this lead after Answer.";
 try {
@@ -786,8 +792,21 @@ if (!state.selectedLeadPhone) throw new Error('Select a Company Number or Owner 
 if (state.contactDirty) await saveLeadContactEdits(state.lead.rowNumber);
 if (state.notesDirty) await flushPendingNotes();
 const result = await serverCall("smartDialerStartCall", state.lead.rowNumber, state.selectedCallerId, state.selectedLeadPhone, state.queueMode);
+// Start a fresh transcript only for the first number. Later calls on this same
+// lead append to the existing notes instead of overwriting an earlier call.
+if (continuingSameLead) {
+state.transcriptText = previousLeadNotes
+? previousLeadNotes + "\n\n[Additional call to " + state.selectedLeadPhone + "]\n"
+: "";
+} else {
+state.transcriptText = "";
+$("notes").value = "";
+}
+state.transcriptInterim = "";
+state.notesDirty = Boolean(state.transcriptText.trim());
 state.callStarted = true;
 state.callEnded = false;
+if (state.transcriptText.trim()) renderLiveTranscript();
 state.agentAccepted = false;
 state.lastEvent = "CALL_REQUESTED";
 setCallPill("Agent phone ringing", "ok");
@@ -832,7 +851,7 @@ try {
 const result = await extensionCall("HANGUP_COORDS");
 if (!result || !result.ok) throw new Error(result && result.error ? result.error : "Could not send Hang Up to MightyCall.");
 await markCallEnded("Dashboard Hang Up");
-toast("Call ended. Choose an outcome or generate the description.");
+toast("Call ended. You can choose another number on this lead or press Next when finished.");
 } catch (err) {
 toast(err.message);
 } finally {
@@ -1112,12 +1131,17 @@ if (state.transcriptActive && state.captureLeadAudio) {
 await new Promise(resolve => setTimeout(resolve, 900));
 }
 state.captureLeadAudio = false;
+if (state.transcriptInterim) {
+state.transcriptText = (state.transcriptText ? state.transcriptText + " " : "") + state.transcriptInterim;
+state.transcriptInterim = "";
+}
+if (state.transcriptText.trim()) renderLiveTranscript();
 state.callStarted = false;
 state.callEnded = true;
 state.agentAccepted = false;
 stopPolling();
 setCallPill("Call ended", "ok");
-setLeadCallMessage("Call ended. Choose Voicemail/Wrong Number, or select an outcome to generate the CRM description.");
+setLeadCallMessage("Call ended. Mark this number's colour, select another number to call, or press Next when this lead is complete.");
 if ($("transcriptStatus")) {
 $("transcriptStatus").textContent = state.transcriptActive
 ? "Deepgram running · waiting for next call"
@@ -1164,6 +1188,7 @@ return pcm;
 }
 function renderLiveTranscript() {
 const text = state.transcriptText + (state.transcriptInterim ? (state.transcriptText ? " " : "") + state.transcriptInterim : "");
+if ($("notes").value !== text) state.notesDirty = true;
 $("notes").value = text;
 $("noteStatus").textContent = state.transcriptActive ? "Live transcript updating…" : "Transcript ready — generate description.";
 }
