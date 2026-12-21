@@ -10,6 +10,8 @@ view: 'dialer',
 userProfile: null,
 callerIdError: '',
 extensionTimer: null,
+queueRefreshTimer: null,
+queueRefreshInFlight: false,
 lead: null,
 busy: false,
 callStarted: false,
@@ -1063,6 +1065,46 @@ state.undoActionAvailable = Boolean(data.undoAvailable);
 refreshStats(data);
 renderQueue(data.leads || []);
 }
+
+// Pick up leads imported from Google Sheets without replacing the lead currently on screen.
+const QUEUE_AUTO_REFRESH_MS = 15000;
+function canAutoRefreshQueue() {
+return Boolean(state.userProfile) && document.visibilityState === "visible" &&
+!state.busy && !state.callStarted && !state.callEnded && !state.pendingDisposition &&
+!state.aiSummaryPendingSave && !state.contactDirty && !state.notesDirty &&
+!state.queueAdvancing && !state.importing && !state.transcriptStopping;
+}
+async function refreshQueueAutomatically() {
+if (!canAutoRefreshQueue() || state.queueRefreshInFlight) return;
+state.queueRefreshInFlight = true;
+try {
+if (!state.lead) {
+await loadState(0);
+return;
+}
+const currentRow = Number(state.lead.rowNumber);
+const data = await serverCall("smartDialerGetState", currentRow, state.queueMode);
+// A call or lead switch may have started while the request was in flight. Do not repaint then.
+if (!canAutoRefreshQueue() || !state.lead || Number(state.lead.rowNumber) !== currentRow) return;
+state.undoActionAvailable = Boolean(data.undoAvailable);
+refreshStats(data);
+renderQueue(data.leads || []);
+} catch (err) {
+console.warn("Automatic lead queue refresh failed:", err.message || err);
+} finally {
+state.queueRefreshInFlight = false;
+}
+}
+function startQueueAutoRefresh() {
+if (state.queueRefreshTimer) clearInterval(state.queueRefreshTimer);
+void refreshQueueAutomatically();
+state.queueRefreshTimer = setInterval(() => { void refreshQueueAutomatically(); }, QUEUE_AUTO_REFRESH_MS);
+}
+function stopQueueAutoRefresh() {
+if (state.queueRefreshTimer) clearInterval(state.queueRefreshTimer);
+state.queueRefreshTimer = null;
+}
+
 async function markCallEnded(source) {
 if (!state.lead || (!state.callStarted && state.callEnded)) return;
 // Allow a short tail for Deepgram to return the final utterance, without stopping the day-long stream.
@@ -1478,6 +1520,7 @@ await checkExtension();
 if (state.extensionTimer) clearInterval(state.extensionTimer);
 setTimeout(checkExtension, 2500);
 state.extensionTimer = setInterval(checkExtension, 30000);
+startQueueAutoRefresh();
 }
 async function handleLogin() {
 const username = String($('loginUser').value || '');
@@ -1497,6 +1540,7 @@ showLoginScreen(err.message || 'Sign-in failed.');
 }
 function endSession() {
 stopPolling();
+stopQueueAutoRefresh();
 if (state.extensionTimer) clearInterval(state.extensionTimer);
 state.extensionTimer = null;
 state.userProfile = null;
@@ -1574,7 +1618,10 @@ $("menuLogoutBtn").addEventListener("click", handleLogout);
 window.addEventListener("keydown", event => { if (event.key === "Escape") setMenu(false); });
 // A supervisor may change this agent's numbers at any time: pick the change up when the tab regains focus.
 document.addEventListener("visibilitychange", () => {
-if (document.visibilityState === "visible" && state.userProfile && !state.busy && !state.callStarted && !state.callEnded) loadCallerIds();
+if (document.visibilityState === "visible" && state.userProfile && !state.busy && !state.callStarted && !state.callEnded) {
+loadCallerIds();
+void refreshQueueAutomatically();
+}
 });
 $("importLeadsBtn").addEventListener("click", importMyLeads);
 window.ElvinApp = { toast, esc, isSupervisor, revealIn, state };
