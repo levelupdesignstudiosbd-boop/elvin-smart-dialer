@@ -207,7 +207,8 @@ body.menu-open { overflow: hidden; }
 
 .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(330px, 1fr); gap: 12px; }
 .lead-shell { display: flex; min-height: 0; }
-.lead-card { flex: 1; padding: 22px 26px 24px; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.lead-card { flex: 1; padding: 22px 26px 24px; overflow: auto; scrollbar-width: none; -ms-overflow-style: none; overscroll-behavior: contain; }
+.lead-card::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .lead-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .lead-name { margin: 14px 0 4px; font-size: clamp(30px, 3.4vw, 54px); font-weight: 680; line-height: 1; letter-spacing: -0.045em; overflow-wrap: anywhere; }
 .contact { margin: 0 0 14px; color: var(--muted); font-size: 14px; }

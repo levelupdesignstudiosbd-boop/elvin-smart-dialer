@@ -357,3 +357,40 @@ begin
   perform t_eq('missing attempts column preserves attempts', attempts_value, 7);
   perform t_eq('missing colours column preserves colours', colors_value, '{"+12025550198":"green"}'::jsonb);
 end $t$;
+
+-- ---- E: contact and phone-colour saves are queued for Google Sheets backup
+do $t$
+declare
+  arslan uuid := '00000000-0000-0000-0000-0000000000b1';
+  l1 bigint;
+  saved jsonb;
+  v_updated timestamptz;
+  v_synced timestamptz;
+  v_colors jsonb;
+begin
+  select seq into l1 from public.leads where company_name = 'L1 blank';
+
+  -- Put the row in a clean, already-backed-up state before saving a colour.
+  update public.leads
+     set updated_at = '2000-01-01T00:00:00Z'::timestamptz,
+         synced_at = '2000-01-01T00:00:00Z'::timestamptz
+   where seq = l1;
+
+  perform t_as(arslan);
+  saved := public.dialer_save_contact(
+    l1,
+    'bob@example.com',
+    'Bob',
+    '{"+12025550101":"blue"}'::jsonb
+  );
+  perform t_su();
+
+  select updated_at, synced_at, phone_colors
+    into v_updated, v_synced, v_colors
+    from public.leads
+   where seq = l1;
+
+  perform t_eq('contact and colour save marks lead dirty for Sheet push', v_updated > v_synced, true);
+  perform t_eq('contact and colour save stores selected Sheet colour', v_colors ->> '+12025550101', 'blue');
+  perform t_eq('contact RPC returns saved colour', saved -> 'phoneNumberColors' ->> '+12025550101', 'blue');
+end $t$;

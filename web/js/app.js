@@ -491,7 +491,7 @@ state.lead.email = email;
 state.lead.personOnCall = personOnCall;
 state.lead.phoneNumberColors = Object.assign({}, state.phoneNumberColors);
 }
-if ($('contactEditStatus')) $('contactEditStatus').textContent = 'Saved.';
+if ($('contactEditStatus')) $('contactEditStatus').textContent = 'Saved · Sheet sync queued.';
 updateButtons();
 return result;
 }
@@ -500,7 +500,7 @@ if (!state.lead || state.busy || state.callStarted || !state.contactDirty) retur
 setBusy(true);
 try {
 await saveLeadContactEdits(state.lead.rowNumber);
-toast('Lead details and phone colours saved.');
+toast('Lead details and phone colours saved. Sheet sync queued.');
 } catch (err) {
 if ($('contactEditStatus')) $('contactEditStatus').textContent = 'Save failed: ' + (err.message || 'Unknown error');
 toast(err.message || 'Could not save lead changes.');
