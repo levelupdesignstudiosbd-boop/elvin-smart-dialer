@@ -126,7 +126,7 @@ begin
   perform t_su(); -- Read protected table as test owner.
   perform t_eq('attempts count the second number call', (select attempts from public.leads where seq = l1), 2);
   perform t_as(arslan);
-  perform t_fails('second concurrent call is still blocked', format('select public.dialer_claim_call(%s, ''202-555-0102'', ''new'')', l1), 'already has a call in progress');
+  perform t_fails('second concurrent call is still blocked', format('select public.dialer_claim_call(%s, ''202-555-0101'', ''new'')', l1), 'already has a call in progress');
   lead := public.dialer_end_call(l1);
   perform t_eq('manual hang up clears in-progress status', lead ->> 'status', 'Call Ended');
   perform t_su();
