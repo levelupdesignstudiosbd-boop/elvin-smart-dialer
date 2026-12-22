@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { callMatchesLead, createMightyCall, extractCallId, pickCallerId } from '../supabase/functions/_shared/mightycall.js';
+import { callMatchesLead, createMightyCall, extractCallId, isCallConnected, isCallTerminal, pickCallerId } from '../supabase/functions/_shared/mightycall.js';
 
 const ENV = { MIGHTYCALL_API_KEY: 'api', MIGHTYCALL_USER_KEY_ARSLAN: 'ukey' };
 const user = { id: 'u1', username: 'arslan', full_name: 'Arslan', mightycall_key_secret: 'MIGHTYCALL_USER_KEY_ARSLAN' };
@@ -71,8 +71,20 @@ test('API errors surface the provider message', async () => {
 test('pickCallerId prefers the stored number, then primary, then any usable', () => {
   const nums = [{ number: '+1305', canCall: false, isPrimary: true }, { number: '+13055550001', canCall: true }, { number: '+13055550002', canCall: true, isPrimary: false }];
   assert.equal(pickCallerId(nums, '305-555-0002'), '+13055550002');
-  assert.equal(pickCallerId(nums, 'unknown'), '+13055550001');
+  assert.equal(pickCallerId(nums, 'unknown'), '', 'must not silently select an arbitrary outbound line');
+  assert.equal(pickCallerId([{ number: '+13055550003', canCall: true, isPrimary: true }], 'unknown'), '+13055550003');
   assert.equal(pickCallerId([], ''), '');
+});
+
+test('call status polling does not mistake ringing or connected calls for completed calls', () => {
+  assert.equal(isCallTerminal({ callStatus: 'Ringing', duration: '0' }), false);
+  assert.equal(isCallTerminal({ callStatus: 'Dialing', duration: '' }), false);
+  assert.equal(isCallConnected({ callStatus: 'Connected', duration: '0' }), true);
+  assert.equal(isCallConnected({ callStatus: null, duration: '0', called: [{ isConnected: true }] }), true);
+  assert.equal(isCallTerminal({ callStatus: 'Connected', duration: '23066' }), true);
+  assert.equal(isCallTerminal({ callStatus: 'Missed', duration: '0' }), true);
+  assert.equal(isCallTerminal({ callStatus: 'Canceled', duration: '0' }), true);
+  assert.equal(isCallTerminal({ callStatus: 'Completed', duration: '23066' }), true);
 });
 
 test('extractCallId finds ids in wrapped responses', () => {

@@ -98,6 +98,7 @@ declare
 begin
   select seq into l1 from public.leads where company_name = 'L1 blank';
   perform t_as(arslan);
+  perform t_fails('claim requires an explicitly selected lead line', format('select public.dialer_claim_call(%s, null, ''new'')', l1), 'Select a specific Company Number or Owner Number');
   r := public.dialer_claim_call(l1, '202-555-0101', 'new');
   perform t_eq('claim normalises number', r ->> 'to', '+12025550101');
   perform t_fails('double dial is blocked', format('select public.dialer_claim_call(%s, ''202-555-0101'', ''new'')', l1), 'Another dial request');

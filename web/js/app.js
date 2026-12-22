@@ -267,11 +267,12 @@ const phoneChoicesMarkup = phoneOptions.length ? phoneOptions.map((item, index) 
 const colorKey = item.normalized || String(item.number || '').trim();
 const savedColor = state.phoneNumberColors[colorKey] || '';
 const label = item.label || (index === 0 ? 'Company Number' : 'Owner Number ' + index);
+const lineLabel = 'Line ' + (index + 1) + ' · ' + label;
 return `
 <div class="phone-choice-wrap">
 <button type="button" class="phone-choice-main ${item.number === state.selectedLeadPhone ? 'selected' : ''}" data-lead-phone="${esc(item.number)}" ${item.normalized ? '' : 'disabled'}>
-<span>${esc(label)}${item.normalized ? '' : ' · Invalid format'}</span>
-<strong>${esc(item.number)}</strong>
+<span>${esc(lineLabel)}${item.normalized ? '' : ' · Invalid format'}</span>
+<strong>${esc(item.normalized || item.number)}</strong>
 </button>
 <button type="button" class="phone-color-trigger" data-phone-color-trigger="${esc(item.number)}" data-color-name="${esc(savedColor)}" title="${savedColor ? 'Colour: ' + savedColor : 'Mark number colour'}" aria-label="Choose colour for ${esc(item.label || item.number)}" aria-haspopup="true" aria-expanded="false"></button>
 </div>`;
@@ -290,7 +291,7 @@ ${contactMarkup}
 <div class="info-box"><div class="info-label"><svg class="icon"><use href="icons.svg#i-map-pin"/></svg>Location</div><div class="info-value">${esc(lead.location || lead.city || "Not provided")}</div></div>
 <div class="info-box"><div class="info-label"><svg class="icon"><use href="icons.svg#i-globe"/></svg>Website</div><div class="info-value">${safeLink(lead.website)}</div></div>
 <div class="info-box"><div class="info-label"><svg class="icon"><use href="icons.svg#i-linkedin-logo"/></svg>LinkedIn</div><div class="info-value">${safeLink(lead.linkedinUrl)}</div></div>
-<div class="info-box"><label class="info-label" for="leadEmailInput"><svg class="icon"><use href="icons.svg#i-envelope-simple"/></svg>Email · editable</label><input class="info-edit-input" id="leadEmailInput" type="email" maxlength="320" value="${esc(lead.email || "")}" placeholder="Not provided — ask during call"></div>
+<div class="info-box"><label class="info-label" for="leadEmailInput"><svg class="icon"><use href="icons.svg#i-envelope-simple"/></svg>Email · editable</label><input class="info-edit-input" id="leadEmailInput" type="text" inputmode="email" autocomplete="email" maxlength="320" value="${esc(lead.email || "")}" placeholder="Not provided — ask during call"></div>
 <div class="info-box"><label class="info-label" for="personOnCallInput"><svg class="icon"><use href="icons.svg#i-user"/></svg>Person on call · editable</label><input class="info-edit-input" id="personOnCallInput" type="text" maxlength="250" value="${esc(lead.personOnCall || "")}" placeholder="Enter the person you spoke with"></div>
 </div>
 <div class="note-row">
@@ -304,6 +305,7 @@ ${contactMarkup}
 <option value="">Loading your MightyCall numbers…</option>
 </select>
 <div class="caller-id-status" id="callerIdStatus">Loading available outbound caller IDs…</div>
+<div class="caller-id-status" id="callRouteStatus">Exact dial route will be shown here.</div>
 </div>
 <div class="actions">
 <button class="btn btn-go lg" id="dialBtn" aria-keyshortcuts="Alt+Shift+D" title="Dial (Alt+Shift+D)"><span class="lbl">Dial</span><span class="cap"><svg class="icon"><use href="icons.svg#i-phone"/></svg></span></button>
@@ -367,7 +369,8 @@ document.querySelectorAll('[data-lead-phone]').forEach(button => {
 button.classList.toggle('selected', button.dataset.leadPhone === selected);
 });
 const status = $('leadPhoneStatus');
-if (status) status.textContent = 'Selected: ' + selected + ' · Dial will call this number.';
+if (status) status.textContent = 'Selected: ' + selected + ' · Dial will call this line only.';
+updateCallRouteStatus();
 updateButtons();
 }
 function closePhoneColorPopover() {
@@ -509,6 +512,15 @@ setBusy(false);
 updateButtons();
 }
 }
+function updateCallRouteStatus() {
+const el = $("callRouteStatus");
+if (!el) return;
+const option = (state.lead && Array.isArray(state.lead.phoneOptions) ? state.lead.phoneOptions : [])
+.find(item => String(item.number || "").trim() === state.selectedLeadPhone);
+const from = state.selectedCallerId || "Choose an outbound line";
+const to = option ? (option.normalized || option.number) : "Choose a lead line";
+el.textContent = "Exact route · From " + from + " → To " + to;
+}
 function renderCallerIdSelect() {
 const select = $("callerIdSelect");
 const status = $("callerIdStatus");
@@ -525,6 +537,14 @@ option.value = "";
 option.textContent = "No numbers assigned to you yet";
 select.appendChild(option);
 } else {
+if (!state.selectedCallerId) {
+const placeholder = document.createElement("option");
+placeholder.value = "";
+placeholder.textContent = "Select outbound line";
+placeholder.disabled = true;
+placeholder.selected = true;
+select.appendChild(placeholder);
+}
 state.callerIds.forEach(item => {
 const option = document.createElement("option");
 option.value = item.number;
@@ -542,8 +562,10 @@ if (status) {
 if (state.callerIdsLoading) status.textContent = "Loading available outbound caller IDs…";
 else if (!state.callerIds.length) status.textContent = state.callerIdError || "No caller IDs are assigned to this profile yet. Contact your supervisor.";
 else if (!available) status.textContent = "Numbers found, but none are currently enabled for outbound calling.";
+else if (!state.selectedCallerId) status.textContent = "Choose the exact outbound caller-ID line before dialing.";
 else status.textContent = available + " outbound number" + (available === 1 ? "" : "s") + " available. Selection is saved automatically.";
 }
+updateCallRouteStatus();
 updateButtons();
 }
 async function loadCallerIds() {
@@ -561,10 +583,8 @@ const available = state.callerIds.filter(item => item.canCall);
 const selected = String(result.selectedNumber || "");
 state.selectedCallerId = available.some(item => item.number === selected)
 ? selected
-: (available[0] ? available[0].number : "");
-if (!state.selectedCallerId) {
-throw new Error("No enabled outbound caller ID is available in your MightyCall account.");
-}
+: (available.find(item => item.isPrimary) ? available.find(item => item.isPrimary).number : "");
+if (!available.length) throw new Error("No enabled outbound caller ID is available in your MightyCall account.");
 renderCallerIdSelect();
 } catch (err) {
 state.callerIds = [];
@@ -624,7 +644,7 @@ state.extensionVersion = response && response.extensionVersion
 ? String(response.extensionVersion)
 : "";
 state.mightyCallTabFound = Boolean(response && response.mightyCallTabFound);
-state.extReady = Boolean(response && response.ok && response.paired && state.mightyCallTabFound);
+state.extReady = Boolean(response && response.ok && response.paired && state.mightyCallTabFound && response.webPhoneReady !== false);
 if (!state.extensionDetected) {
 pill.textContent = "Extension response invalid";
 pill.title = (response && response.error) || "The extension replied without bridge confirmation.";
@@ -646,10 +666,23 @@ pill.textContent = "Extension v" + (state.extensionVersion || "loaded") + " dete
 pill.title = "The extension bridge and service worker responded. No MightyCall tab was found in this Chrome profile.";
 pill.className = "pill warn";
 $("queueStatus").textContent = pill.title;
-} else {
-pill.textContent = "Extension v" + (state.extensionVersion || "loaded") + " + MightyCall ready";
-pill.title = "Extension bridge, service worker, and MightyCall tab all responded.";
+} else if (response.webPhoneReady === false) {
+const phoneStatus = response.webPhone && response.webPhone.phoneStatus || "unknown";
+const userStatus = response.webPhone && response.webPhone.userStatus || "unknown";
+pill.textContent = "MightyCall WebPhone not ready";
+pill.title = "WebPhone status: " + phoneStatus + ". Set the WebPhone to Ready/Registered and make sure the account is permitted to place outbound calls.";
+pill.className = "pill warn";
+$("queueStatus").textContent = pill.title;
+} else if (response.webPhoneReady === true) {
+pill.textContent = response.webPhone && response.webPhone.userStatus === "dnd"
+? "WebPhone ready · DND (outbound allowed)"
+: "Extension v" + (state.extensionVersion || "loaded") + " + WebPhone ready";
+pill.title = "MightyCall WebPhone is registered. DND affects incoming routing, not outbound calling.";
 pill.className = "pill ok";
+} else {
+pill.textContent = "Extension v" + (state.extensionVersion || "loaded") + " + MightyCall tab · phone unverified";
+pill.title = "The tab is open, but the WebPhone SDK did not expose its status. The dashboard cannot confirm that the agent line can ring.";
+pill.className = "pill warn";
 }
 updateButtons();
 } catch (err) {
@@ -773,12 +806,10 @@ const continuingSameLead = Boolean(state.callEnded);
 const previousLeadNotes = continuingSameLead
 ? String($("notes").value || state.transcriptText || "").trim()
 : "";
-if (!state.extReady) {
 await checkExtension();
 if (!state.extReady) {
-toast("Chrome extension is not connected. Reload the dashboard after installing it.");
+toast("MightyCall WebPhone is offline, inactive, or busy. Set WebPhone to Ready/Registered and retry. DND does not block outbound calls.");
 return;
-}
 }
 setBusy(true);
 state.captureLeadAudio = false;
@@ -809,11 +840,11 @@ state.callEnded = false;
 if (state.transcriptText.trim()) renderLiveTranscript();
 state.agentAccepted = false;
 state.lastEvent = "CALL_REQUESTED";
-setCallPill("Agent phone ringing", "ok");
-setLeadCallMessage("MightyCall is ringing your agent line. When you hear it, press Answer here once.", true);
+setCallPill("Waiting for agent connection", "warn");
+setLeadCallMessage("Request accepted for From " + (result.fromNumber || state.selectedCallerId) + " to " + (result.toNumber || state.selectedLeadPhone) + ". Waiting for MightyCall to confirm the agent line. No connection is assumed yet.", true);
 updateButtons();
 startPolling();
-toast(result.message || "Call request submitted to MightyCall.");
+toast(result.message || "MightyCall accepted the request. Waiting for agent connection confirmation.");
 } catch (err) {
 setCallPill("Call not started", "warn");
 setLeadCallMessage("Call did not start. Check the MightyCall connection and caller ID.");
@@ -1135,7 +1166,7 @@ if (state.queueRefreshTimer) clearInterval(state.queueRefreshTimer);
 state.queueRefreshTimer = null;
 }
 
-async function markCallEnded(source) {
+async function markCallEnded(source, callStatus = "") {
 if (!state.lead || (!state.callStarted && state.callEnded)) return;
 // Allow a short tail for Deepgram to return the final utterance, without stopping the day-long stream.
 if (state.transcriptActive && state.captureLeadAudio) {
@@ -1151,8 +1182,12 @@ state.callStarted = false;
 state.callEnded = true;
 state.agentAccepted = false;
 stopPolling();
-setCallPill("Call ended", "ok");
-setLeadCallMessage("Call ended. Mark this number's colour, select another number to call, or press Next when this lead is complete.");
+const terminalStatus = String(callStatus || "").trim();
+const missed = ["missed", "no answer", "failed", "canceled", "cancelled", "dropped", "rejected"].includes(terminalStatus.toLowerCase());
+setCallPill(missed ? "Call missed" : "Call ended", missed ? "warn" : "ok");
+setLeadCallMessage(missed
+? "MightyCall recorded this attempt as " + terminalStatus + ". No connected conversation was recorded. Check that WebPhone is registered/Ready and permitted to place outbound calls before retrying."
+: "Call ended. Mark this number's colour, select another number to call, or press Next when this lead is complete.");
 if ($("transcriptStatus")) {
 $("transcriptStatus").textContent = state.transcriptActive
 ? "Deepgram running · waiting for next call"
@@ -1357,7 +1392,17 @@ if (!state.lead || !state.callStarted) return;
 try {
 const result = await serverCall("smartDialerPollCallHistory", state.lead.rowNumber);
 if (result && result.callEnded) {
-await markCallEnded("MightyCall call history");
+await markCallEnded("MightyCall call history", result.callStatus || "");
+} else if (result && result.agentConnected && state.callStarted && !state.agentAccepted) {
+state.agentAccepted = true;
+state.captureLeadAudio = Boolean(state.transcriptActive);
+setCallPill("Agent connected", "ok");
+setLeadCallMessage("MightyCall confirms the agent line is connected. You can continue the conversation.");
+if ($("transcriptStatus")) $("transcriptStatus").textContent = state.transcriptActive ? "Deepgram running · capturing call" : "Transcript off";
+updateButtons();
+} else if (result && result.callStatus && state.callStarted) {
+setCallPill("MightyCall · " + result.callStatus, "warn");
+setLeadCallMessage("MightyCall call status: " + result.callStatus + ". Waiting for agent connection or call completion.");
 }
 } catch (err) {
 console.warn("MightyCall call-history polling failed:", err.message);
