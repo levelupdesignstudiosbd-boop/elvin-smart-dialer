@@ -248,13 +248,17 @@ Deno.serve(async (req) => {
     const action = String(body.action ?? '');
     const args = Array.isArray(body.args) ? body.args : [];
 
-    // Scheduled backup (pg_cron / any scheduler): authenticated by a shared secret instead of a user session.
+    // Scheduled backup: authenticate against the same Vault secret used by pg_cron.
     const cron = req.headers.get('x-cron-secret');
     if (cron) {
-      if (!env('CRON_SECRET') || cron !== env('CRON_SECRET')) throw new HttpError(401, 'Invalid cron secret.');
-      if (action !== 'cronSync') throw new HttpError(400, 'Unknown action.');
-      // Import first so brand-new rows get their Lead ID, then mirror everything back.
-      return reply(req, 200, { ok: true, data: { import: await doImport(), push: await doPush() } });
+      const { data: cronAuthorized, error: cronAuthError } = await svc.rpc('sync_cron_authorized', { p_token: cron });
+      if (cronAuthError || cronAuthorized !== true) throw new HttpError(401, 'Invalid cron secret.');
+      if (action === 'cronImport') return reply(req, 200, { ok: true, data: await doImport() });
+      if (action === 'cronPush') return reply(req, 200, { ok: true, data: await doPush() });
+      if (action === 'cronSync') {
+        return reply(req, 200, { ok: true, data: { import: await doImport(), push: await doPush() } });
+      }
+      throw new HttpError(400, 'Unknown scheduled action.');
     }
 
     const jwt = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');

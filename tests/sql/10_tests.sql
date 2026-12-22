@@ -394,3 +394,11 @@ begin
   perform t_eq('contact and colour save stores selected Sheet colour', v_colors ->> '+12025550101', 'blue');
   perform t_eq('contact RPC returns saved colour', saved -> 'phoneNumberColors' ->> '+12025550101', 'blue');
 end $t$;
+
+-- ---- K: scheduled Sheets sync validates only the Vault cron token
+DO $t$
+begin
+  perform t_su();
+  perform t_eq('scheduler accepts the configured Vault token', public.sync_cron_authorized('unit-test-cron-secret'), true);
+  perform t_eq('scheduler rejects an incorrect Vault token', public.sync_cron_authorized('not-the-cron-secret'), false);
+end $t$;
