@@ -116,7 +116,7 @@ async function getWebPhoneStatus(tabId) {
         return { available: true, phoneStatus, userStatus };
       }
     }), 4000);
-    return results?.find(item => item.result)?.result || { available: false };
+    return results?.find(item => item.result?.available)?.result || results?.find(item => item.result)?.result || { available: false };
   } catch (error) {
     return { available: false, error: error.message };
   }

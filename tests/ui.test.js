@@ -105,7 +105,7 @@ function installFakes() {
   // Fake Chrome extension bridge: answers the page's postMessage requests (jsdom omits event.source).
   w.postMessage = (msg) => {
     if (!msg || msg.channel !== 'ELVIN_SMART_DIALER_PAGE') return;
-    const response = { ok: true, bridgeReached: true, paired: true, mightyCallTabFound: true, extensionVersion: '2.4.0' };
+    const response = { ok: true, bridgeReached: true, paired: true, mightyCallTabFound: true, extensionVersion: '2.4.2', webPhoneReady: true, webPhone: { available: true, phoneStatus: 'registered', userStatus: 'available' } };
     setTimeout(() => w.dispatchEvent(new w.MessageEvent('message', { data: { channel: 'ELVIN_SMART_DIALER_EXTENSION', requestId: msg.requestId, response }, source: w })), 0);
   };
 }
@@ -174,14 +174,14 @@ test('agent: signs in, sees their queue and only their assigned caller IDs, no S
   await waitFor(() => $('callerIdSelect') && $('callerIdSelect').options.length === 2, 'two assigned caller IDs');
   assert.deepEqual([...$('callerIdSelect').options].map((o) => o.value), ['+13055550000', '+13055550001']);
   assert.match($('queueList').textContent, /Beta Roofing/);
-  await waitFor(() => /MightyCall ready/.test($('extensionPill').textContent), 'extension pill ready');
+  await waitFor(() => /WebPhone ready/.test($('extensionPill').textContent), 'extension pill ready');
   await assert.rejects(w.ElvinApi.call('adminOverview'), /Supervisor access/);
 });
 
 test('agent: dial, pick Voicemail, Save & Next, then Undo restores the lead', opts, async () => {
   await waitFor(() => !$('dialBtn').disabled, 'Dial enabled');
   $('dialBtn').click();
-  await waitFor(() => /ringing/.test($('callPill').textContent), 'call started');
+  await waitFor(() => /Waiting for agent connection/.test($('callPill').textContent), 'call request accepted without assuming connection');
   const [started] = await sql("select lead_status, attempts, call_id from public.leads where company_name = 'Acme Plumbing'");
   assert.deepEqual(started, { lead_status: 'Call Initiated', attempts: 1, call_id: 'call-ui' });
   assert.equal(((await sql('select selected_caller_id from public.profiles where id = $1', [ID.arslan]))[0]).selected_caller_id, '+13055550000');
