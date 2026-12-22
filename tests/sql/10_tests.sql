@@ -142,7 +142,10 @@ begin
   select seq into l1 from public.leads where company_name = 'L1 blank';
   perform t_as(arslan);
   perform t_fails('bad outcome', format('select public.dialer_set_disposition(%s, ''Booking'')', l1), 'Unsupported lead outcome');
-  perform t_fails('bad email', format('select public.dialer_set_disposition(%s, ''Voicemail'', ''nope'', ''Bob'')', l1), 'valid email');
+  -- Email is free-form CRM text now; directly verify that a non-email value is accepted.
+  perform t_su();
+  perform private.check_contact('nope', 'Bob');
+  perform t_as(arslan);
   r := public.dialer_set_disposition(l1, 'Voicemail', 'bob@example.com', 'Bob', '{"2025550101":"green","junk":"red"}', 'left a message', 'new');
   perform t_eq('next lead is L2', r -> 'nextLead' ->> 'companyName', 'L2 owner only');
   perform t_eq('undo flag', (r ->> 'undoAvailable')::boolean, true);
