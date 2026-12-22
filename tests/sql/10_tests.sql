@@ -223,7 +223,7 @@ declare arslan uuid := '00000000-0000-0000-0000-0000000000b1'; l1 bigint; r json
 begin
   select seq into l1 from public.leads where company_name = 'L1 blank';
   perform t_as(arslan);
-  perform t_fails('save_contact email', format('select public.dialer_save_contact(%s, ''bad@'', ''x'')', l1), 'valid email');
+  perform public.dialer_save_contact(l1, 'bad@', 'x'); -- free-form CRM email must be accepted
   perform t_fails('save_contact person length', format('select public.dialer_save_contact(%s, '''', %L)', l1, repeat('x', 251)), 'too long');
   perform t_fails('notes length', format('select public.dialer_save_notes(%s, %L)', l1, repeat('x', 45001)), 'Notes are too long');
   r := public.dialer_save_contact(l1, 'k@l.co', 'Kim', '{"+12025550101":"orange"}');
