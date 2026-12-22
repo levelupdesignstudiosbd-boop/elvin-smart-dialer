@@ -183,13 +183,28 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
 
   // An agent syncs new and changed rows from THEIR OWN Sheet tab only; unsynced app edits are protected.
   async importMyLeads(c) {
-    const since = new Date(Date.now() - 5_000).toISOString(); // brief click debounce; scheduled imports now run every 15 seconds
-    const { data: recent } = await svc.from('sync_runs').select('id').eq('kind', 'import').gt('started_at', since).limit(1);
-    if (recent?.length) throw new Error('Leads were just imported. Wait a few seconds and try again.');
-    const summary: any = await recordRun('import', () => runImport({ db: syncDb, google, tabs: [c.user.sheet_name] }));
+    let summary: any;
+    try {
+      summary = await recordRun('import', () => runImport({ db: syncDb, google, tabs: [c.user.sheet_name] }));
+    } catch (error) {
+      if (String((error as Error).message || '').includes('A sync is already running')) {
+        return { success: true, busy: true, imported: 0, updated: 0, matched: 0, archived: 0, rowsRead: 0 };
+      }
+      throw error;
+    }
     const tab = summary[c.user.sheet_name] ?? {};
     if (tab.error) throw new Error(`${c.user.sheet_name}: ${tab.error}`);
-    return { success: true, imported: tab.imported ?? 0, updated: tab.updated ?? 0, rowsRead: tab.rowsRead ?? 0 };
+    return {
+      success: true,
+      imported: tab.imported ?? 0,
+      updated: tab.updated ?? 0,
+      matched: tab.matched ?? 0,
+      archived: tab.archived ?? 0,
+      revived: tab.revived ?? 0,
+      protected: tab.protected ?? 0,
+      activeRows: tab.activeRows ?? 0,
+      rowsRead: tab.rowsRead ?? 0,
+    };
   },
 
   // ---- supervisor

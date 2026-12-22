@@ -1013,13 +1013,19 @@ button.disabled = true;
 button.classList.add("is-loading");
 try {
 const result = await serverCall("smartDialerImportMyLeads");
-// Never replace a lead the agent is working on: refresh counters and the preview, and open a lead only if none is shown.
-if (state.lead) await refreshStatsOnly(); else await loadState(0);
+// Keep an active call/review card intact; otherwise reload from the current row so changed statuses take effect.
+if (state.callStarted || state.callEnded) await refreshStatsOnly();
+else await loadState(state.lead ? Number(state.lead.rowNumber) - 1 : 0);
 const imported = Number(result.imported) || 0;
 const updated = Number(result.updated) || 0;
+const matched = Number(result.matched) || 0;
+const archived = Number(result.archived) || 0;
 const changes = [];
 if (imported) changes.push(imported + " new lead" + (imported === 1 ? "" : "s") + " imported");
 if (updated) changes.push(updated + " existing lead" + (updated === 1 ? "" : "s") + " updated from Sheets");
+if (matched) changes.push(matched + " cleared Lead ID" + (matched === 1 ? " restored" : "s restored"));
+if (archived) changes.push(archived + " removed duplicate/old row" + (archived === 1 ? " archived" : "s archived"));
+if (result.busy) changes.push("Sheet sync is already running; try refresh again shortly");
 toast(changes.length ? changes.join(" · ") : "Your Google Sheet is already up to date.");
 } catch (err) {
 toast(err.message || "Could not import leads.");
@@ -1616,15 +1622,8 @@ toast("Save your unsaved lead edits first, then refresh.");
 return;
 }
 try {
-// During/after a call, refresh only counters and the upcoming queue. Never
-// replace the active card or discard its transcript/outcome-review state.
-if (state.callStarted || state.callEnded) {
-await refreshStatsOnly();
-toast("Queue refreshed. Current lead and call details preserved.");
-} else {
-await loadState(state.lead ? state.lead.rowNumber - 1 : 0);
-toast("Dashboard refreshed.");
-}
+// Pull the current Sheet first; importMyLeads preserves an active call card and reloads the queue otherwise.
+await importMyLeads();
 } catch (err) {
 toast(err.message || "Could not refresh leads.");
 }

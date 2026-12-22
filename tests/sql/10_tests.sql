@@ -312,3 +312,47 @@ begin
   select count(*) into n from public.sync_dirty_leads(100) where id = id1;
   perform t_eq('edit after push is dirty again', n, 1);
 end $t$;
+
+
+-- ---- J: Sheet reconciliation archives stale rows without deleting history.
+do $t$
+declare
+  id1 uuid;
+  was_eligible boolean;
+  n integer;
+  status_value text;
+  attempts_value integer;
+  colors_value jsonb;
+begin
+  insert into public.leads (sheet_name, company_name, company_number, lead_status, industry, attempts, phone_colors, updated_at, synced_at)
+  values ('ArchiveTest', 'Reconciliation lead', '202-555-0198', 'Voicemail 2', 'Keep me', 7,
+          '{"+12025550198":"green"}'::jsonb, now(), now())
+  returning id into id1;
+
+  perform t_as('00000000-0000-0000-0000-0000000000b1');
+  perform t_fails('agents cannot reconcile Sheet rows',
+    'select public.sync_reconcile_sheet_leads(''ArchiveTest'', array[]::uuid[])', 'permission denied');
+  perform t_su();
+
+  perform public.sync_reconcile_sheet_leads('ArchiveTest', array[]::uuid[]);
+  select archived_at is not null into was_eligible from public.leads where id = id1;
+  perform t_eq('missing Sheet row archived, not deleted', was_eligible, true);
+  select count(*) into n from public.leads where id = id1;
+  perform t_eq('archived history remains in database', n, 1);
+  select count(*) into n from public.sync_dirty_leads(100) where id = id1;
+  perform t_eq('archived row is not pushed back to Sheet', n, 0);
+  select private.eligible(l, 'voicemail') into was_eligible from public.leads l where l.id = id1;
+  perform t_eq('archived voicemail is not counted in queue', was_eligible, false);
+
+  -- A partial Sheet payload changes only the supplied field; absent columns stay intact.
+  perform public.sync_reconcile_sheet_leads('ArchiveTest', array[id1]);
+  update public.leads set synced_at = updated_at where id = id1;
+  perform public.sync_import_sheet_updates(jsonb_build_array(jsonb_build_object(
+    'id', id1, 'sheet_name', 'ArchiveTest', 'fields', jsonb_build_object('industry', 'Updated from Sheet')
+  )));
+  select lead_status, attempts, phone_colors into status_value, attempts_value, colors_value
+    from public.leads where id = id1;
+  perform t_eq('missing status column preserves status', status_value, 'Voicemail 2');
+  perform t_eq('missing attempts column preserves attempts', attempts_value, 7);
+  perform t_eq('missing colours column preserves colours', colors_value, '{"+12025550198":"green"}'::jsonb);
+end $t$;

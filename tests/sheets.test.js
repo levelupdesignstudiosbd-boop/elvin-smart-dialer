@@ -45,7 +45,24 @@ function fakeDb(leads = [], events = []) {
       }
       return updated;
     },
-    async dirtyLeads(limit) { return db.leads.filter((l) => !l.synced_at || l.updated_at > l.synced_at).slice(0, limit); },
+    async reconcileSheetRows(tab, ids) {
+      const seen = new Set(ids);
+      let archived = 0; let revived = 0; let protectedRows = 0;
+      for (const lead of db.leads.filter((l) => l.sheet_name === tab)) {
+        if (seen.has(lead.id)) {
+          if (lead.archived_at) { delete lead.archived_at; revived++; }
+          continue;
+        }
+        const activeStatus = ['call initiated', 'calling', 'in progress'].includes(String(lead.lead_status || '').trim().toLowerCase());
+        if (lead.pending_call || activeStatus) { if (!lead.archived_at) protectedRows++; continue; }
+        if (!lead.archived_at) { lead.archived_at = new Date().toISOString(); archived++; }
+      }
+      return {
+        archived, revived, protected: protectedRows,
+        activeRows: db.leads.filter((l) => l.sheet_name === tab && !l.archived_at).length,
+      };
+    },
+    async dirtyLeads(limit) { return db.leads.filter((l) => !l.archived_at && (!l.synced_at || l.updated_at > l.synced_at)).slice(0, limit); },
     async markSynced(ls) { for (const l of ls) db.leads.find((x) => x.id === l.id).synced_at = l.updated_at; },
     async unsyncedEvents() { return events.filter((e) => !e.synced_at); },
     async markEventsSynced(ids) { events.forEach((e) => { if (ids.includes(e.id)) e.synced_at = 'x'; }); },
@@ -92,7 +109,10 @@ test('leadCells only touches columns we own', () => {
 test('import: new rows get stamped with Lead IDs; blank rows and reruns are ignored', async () => {
   const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
   const summary = await runImport({ db, google, tabs: ['Arslan'] });
-  assert.deepEqual(summary.Arslan, { rowsRead: 4, imported: 3, updated: 0 });
+  assert.deepEqual(summary.Arslan, {
+    rowsRead: 4, imported: 3, updated: 0, matched: 0,
+    archived: 0, revived: 0, protected: 0, activeRows: 3,
+  });
   assert.deepEqual(db.leads.map((l) => l.company_name), ['Acme', 'Beta', 'Gamma']);
   assert.equal(db.leads[1].attempts, 2); assert.equal(db.leads[1].lead_status, 'Voicemail');
   assert.deepEqual(db.leads[1].phone_colors, { '+12025550104': 'green' });
@@ -138,6 +158,51 @@ test('import: reports a missing tab and unreadable headers instead of throwing',
   const g = asGoogle({ Odd: [['a', 'b'], ['1', '2']] });
   const s = await runImport({ db: fakeDb(), google: g, tabs: ['Nope', 'Odd'] });
   assert.match(s.Nope.error, /not found/); assert.match(s.Odd.error, /not recognised/);
+});
+
+test('import: clearing Lead ID and Lead Status restores the same lead without duplicating it', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
+  await runImport({ db, google, tabs: ['Arslan'] });
+  const statusCol = HEADERS.indexOf('Lead Status');
+  const betaId = db.leads[1].id;
+  tabs.Arslan[2][statusCol] = '';
+  tabs.Arslan[2][HEADERS.length] = '';
+
+  const recovered = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.equal(recovered.Arslan.imported, 0);
+  assert.equal(recovered.Arslan.updated, 1);
+  assert.equal(recovered.Arslan.matched, 1);
+  assert.equal(db.leads.length, 3, 'the cleared ID must not create a duplicate');
+  assert.equal(tabs.Arslan[2][HEADERS.length], betaId, 'the original Lead ID is written back');
+  assert.equal(db.leads[1].lead_status, '', 'a cleared Sheet status moves the lead back to New');
+
+  tabs.Arslan[2][statusCol] = 'Voicemail 2';
+  const moved = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.equal(moved.Arslan.updated, 1);
+  assert.equal(db.leads[1].lead_status, 'Voicemail 2', 'Voicemail changes flow back from the Sheet');
+});
+
+test('import: removing a whole Sheet column preserves its existing database value', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
+  await runImport({ db, google, tabs: ['Arslan'] });
+  db.leads[0].industry = 'Keep this database value';
+  const industryCol = tabs.Arslan[0].indexOf('Industry');
+  for (const row of tabs.Arslan) row.splice(industryCol, 1);
+  const result = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.equal(result.Arslan.updated, 0);
+  assert.equal(db.leads[0].industry, 'Keep this database value');
+});
+
+test('import: deleting a Sheet row archives it but keeps the database record', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
+  await runImport({ db, google, tabs: ['Arslan'] });
+  const removedId = db.leads[0].id;
+  tabs.Arslan.splice(1, 1);
+  const result = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.equal(result.Arslan.archived, 1);
+  assert.equal(db.leads.length, 3, 'historical row remains stored');
+  assert.ok(db.leads.find((l) => l.id === removedId).archived_at);
+  assert.equal((await db.dirtyLeads(10)).some((l) => l.id === removedId), false, 'archived rows are never pushed back');
 });
 
 // ---- push

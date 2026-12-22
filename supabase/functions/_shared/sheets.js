@@ -46,7 +46,8 @@ export function parseSheetRow(headers, row) {
   const fields = {};
   for (const [header, column, kind] of COLUMNS) {
     const i = headers.indexOf(header);
-    fields[column] = parseCell(kind, i >= 0 ? row[i] : '');
+    // A column removed from the Sheet is not an instruction to erase its database value.
+    if (i >= 0) fields[column] = parseCell(kind, row[i]);
   }
   const idAt = headers.indexOf(ID_HEADER);
   return { fields, id: idAt >= 0 ? String(row[idAt] ?? '').trim() : '' };
@@ -82,7 +83,54 @@ function sameSheetValue(kind, sheetValue, dbValue) {
   return String(sheetValue ?? '').trim() === String(dbValue ?? '').trim();
 }
 function sameSheetFields(fields, lead) {
-  return COLUMNS.every(([, column, kind]) => sameSheetValue(kind, fields[column], lead[column]));
+  return COLUMNS
+    .filter(([, column]) => Object.prototype.hasOwnProperty.call(fields, column))
+    .every(([, column, kind]) => sameSheetValue(kind, fields[column], lead[column]));
+}
+
+// Recover a Sheet row when its Lead ID cell was cleared. A phone must overlap,
+// the primary Company Number must agree, and populated identity fields may not conflict.
+function identityScore(fields, lead) {
+  const digits = (value) => String(value ?? '').replace(/\D/g, '');
+  const phones = (record) => {
+    const all = [record.company_number, ...String(record.owner_number ?? '').split(/[,;|\n/]+/)];
+    return new Set(all.map(digits).filter(Boolean));
+  };
+  const leftPhones = phones(fields);
+  const rightPhones = phones(lead);
+  if (![...leftPhones].some((phone) => rightPhones.has(phone))) return 0;
+
+  const leftCompany = digits(fields.company_number);
+  const rightCompany = digits(lead.company_number);
+  if (leftCompany && rightCompany && leftCompany !== rightCompany) return 0;
+  // An exact primary company-number match remains reliable if the Sheet user
+  // intentionally cleared or renamed the company/contact text fields.
+  if (leftCompany && rightCompany && leftCompany === rightCompany) return 10;
+
+  const normalise = (value, column) => {
+    let result = String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (column === 'website' || column === 'linkedin_url') {
+      result = result.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/$/, '');
+    }
+    return result;
+  };
+  const identifiers = ['company_name', 'contact_name', 'email', 'website', 'linkedin_url'];
+  let agreements = 0;
+  let leftHasIdentifier = false;
+  let rightHasIdentifier = false;
+  for (const column of identifiers) {
+    const hasSheetColumn = Object.prototype.hasOwnProperty.call(fields, column);
+    const left = hasSheetColumn ? normalise(fields[column], column) : '';
+    const right = normalise(lead[column], column);
+    if (left) leftHasIdentifier = true;
+    if (right) rightHasIdentifier = true;
+    if (left && right) {
+      if (left !== right) return 0;
+      agreements++;
+    }
+  }
+  if (agreements) return agreements;
+  return !leftHasIdentifier && !rightHasIdentifier ? 1 : 0;
 }
 /** Cells we own on one lead: Map(column index -> value). Columns the team added themselves are never touched. */
 export function leadCells(headers, lead) {
@@ -175,53 +223,114 @@ export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
 
 export async function runImport({ db, google, tabs }) {
   const summary = {};
-  const existing = new Set((await google.tabs()).tabs);
+  const existingTabs = new Set((await google.tabs()).tabs);
   for (const tab of tabs) {
-    if (!existing.has(tab)) { summary[tab] = { error: 'Tab not found in the spreadsheet.' }; continue; }
+    if (!existingTabs.has(tab)) { summary[tab] = { error: 'Tab not found in the spreadsheet.' }; continue; }
     const values = await google.read(tab);
     const headers = (values[0] || []).map(canonicalHeader);
     if (!headers.includes('Company Number') && !headers.includes('Company Name')) {
-      summary[tab] = { error: 'Header row not recognised (row 1 needs Company Name / Company Number).' }; continue;
+      summary[tab] = { error: 'Header row not recognised (row 1 needs Company Name / Company Number).' };
+      continue;
     }
+
     let idCol = headers.indexOf(ID_HEADER);
+    let addedIdColumn = false;
     if (idCol < 0) {
-      idCol = headers.length; headers.push(ID_HEADER);
+      idCol = headers.length;
+      headers.push(ID_HEADER);
+      addedIdColumn = true;
       await google.writeCells([{ range: a1(tab, `${colLetter(idCol + 1)}1`), values: [[ID_HEADER]] }]);
     }
+
     const existingRows = await db.leadsForTab(tab);
     const known = new Map(existingRows.map((lead) => [String(lead.id), lead]));
+    // Prefer active and newest copies when recovering a repeatedly imported row.
+    const candidates = existingRows.slice().sort((left, right) =>
+      Number(Boolean(left.archived_at)) - Number(Boolean(right.archived_at)) ||
+      Number(right.seq || 0) - Number(left.seq || 0)
+    );
+    const claimed = new Set();
     const stamp = new Date().toISOString();
-    const fresh = []; const updates = []; const ids = [];
+    const fresh = [];
+    const updates = [];
+    const seenIds = [];
+    const idValues = [];
+    let matched = 0;
+
     for (const row of values.slice(1)) {
-      const { fields, id } = parseSheetRow(headers, row);
-      const blank = !fields.company_name && !fields.company_number && !fields.owner_number;
-      if (blank) { ids.push(id); continue; }
-      if (id && known.has(id)) {
-        const existingLead = known.get(id);
-        ids.push(id);
-        const dbIsSynced = Boolean(existingLead.synced_at) &&
-          Date.parse(existingLead.updated_at) <= Date.parse(existingLead.synced_at);
-        // Do not overwrite app changes that have not yet reached the Sheet.
-        if (dbIsSynced && !sameSheetFields(fields, existingLead)) updates.push({ id, sheet_name: tab, fields });
+      const parsed = parseSheetRow(headers, row);
+      const fields = parsed.fields;
+      const originalId = parsed.id;
+      const blank = !fields.company_name && !fields.company_number && !fields.owner_number &&
+        !fields.contact_name && !fields.email && !fields.website && !fields.linkedin_url;
+      if (blank) {
+        idValues.push('');
         continue;
       }
-      const newId = isUuid(id) ? id : crypto.randomUUID();
-      // A missing DB row with a valid Lead ID is restored; unknown Sheet rows receive a new ID.
-      fresh.push({ id: newId, sheet_name: tab, ...fields, updated_at: stamp, synced_at: stamp });
-      ids.push(newId);
+
+      let existingLead = originalId && known.has(originalId) && !claimed.has(originalId)
+        ? known.get(originalId)
+        : null;
+      let restoredByIdentity = false;
+      if (!existingLead) {
+        existingLead = candidates.find((candidate) =>
+          !claimed.has(String(candidate.id)) && identityScore(fields, candidate) > 0
+        ) || null;
+        restoredByIdentity = Boolean(existingLead);
+      }
+
+      if (!existingLead) {
+        const newId = isUuid(originalId) && !known.has(originalId) ? originalId : crypto.randomUUID();
+        fresh.push({ id: newId, sheet_name: tab, ...fields, updated_at: stamp, synced_at: stamp });
+        seenIds.push(newId);
+        idValues.push(newId);
+        continue;
+      }
+
+      const leadId = String(existingLead.id);
+      claimed.add(leadId);
+      seenIds.push(leadId);
+      idValues.push(leadId);
+      if (restoredByIdentity) matched++;
+
+      const dbIsSynced = Boolean(existingLead.synced_at) &&
+        Date.parse(existingLead.updated_at) <= Date.parse(existingLead.synced_at);
+      // Unsynced dashboard edits still win over older Sheet values.
+      if (dbIsSynced && !sameSheetFields(fields, existingLead)) {
+        updates.push({ id: leadId, sheet_name: tab, fields });
+      }
     }
+
     for (let i = 0; i < fresh.length; i += 200) await db.insertLeads(fresh.slice(i, i + 200));
     let updated = 0;
     for (let i = 0; i < updates.length; i += 100) updated += await db.updateLeadsFromSheet(updates.slice(i, i + 100));
-    if (fresh.length) {
-      const L = colLetter(idCol + 1);
-      await google.writeCells([{ range: a1(tab, `${L}2:${L}${ids.length + 1}`), values: ids.map((x) => [x]) }]);
+
+    // Rewrite the complete ID column when IDs were restored, generated or cleared on blank rows.
+    const idColumnLetter = colLetter(idCol + 1);
+    const originalIds = values.slice(1).map((row) => String(row[idCol] ?? '').trim());
+    const idsChanged = addedIdColumn || idValues.some((id, index) => id !== originalIds[index]);
+    if (idsChanged && idValues.length) {
+      await google.writeCells([{
+        range: a1(tab, `${idColumnLetter}2:${idColumnLetter}${idValues.length + 1}`),
+        values: idValues.map((id) => [id]),
+      }]);
     }
-    summary[tab] = { rowsRead: values.length - 1, imported: fresh.length, updated };
+
+    // The Sheet is the row-set source of truth. Archive removed copies, never delete call history.
+    const reconciliation = await db.reconcileSheetRows(tab, seenIds);
+    summary[tab] = {
+      rowsRead: values.length - 1,
+      imported: fresh.length,
+      updated,
+      matched,
+      archived: Number(reconciliation?.archived) || 0,
+      revived: Number(reconciliation?.revived) || 0,
+      protected: Number(reconciliation?.protected) || 0,
+      activeRows: Number(reconciliation?.activeRows) || seenIds.length,
+    };
   }
   return summary;
 }
-
 export async function runPush({ db, google, maxRounds = 5 }) {
   const out = { updated: 0, appended: 0, callEvents: 0, errors: {} };
   const existing = new Set((await google.tabs()).tabs);
@@ -289,6 +398,11 @@ export function supabaseSyncDb(svc) {
       const { data, error } = await svc.rpc('sync_import_sheet_updates', { p_rows: rows });
       fail(error);
       return Number(data) || 0;
+    },
+    async reconcileSheetRows(tab, ids) {
+      const { data, error } = await svc.rpc('sync_reconcile_sheet_leads', { p_sheet_name: tab, p_seen_ids: ids });
+      fail(error);
+      return data || {};
     },
     async dirtyLeads(limit) { const { data, error } = await svc.rpc('sync_dirty_leads', { p_limit: limit }); fail(error); return data; },
     async markSynced(leads) {
