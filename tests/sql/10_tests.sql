@@ -98,6 +98,7 @@ declare
 begin
   select seq into l1 from public.leads where company_name = 'L1 blank';
   perform t_as(arslan);
+  perform t_fails('claim requires an explicitly selected lead line', format('select public.dialer_claim_call(%s, null, ''new'')', l1), 'Select a specific Company Number or Owner Number');
   r := public.dialer_claim_call(l1, '202-555-0101', 'new');
   perform t_eq('claim normalises number', r ->> 'to', '+12025550101');
   perform t_fails('double dial is blocked', format('select public.dialer_claim_call(%s, ''202-555-0101'', ''new'')', l1), 'Another dial request');
@@ -123,9 +124,10 @@ begin
   r := public.dialer_claim_call(l1, '202-555-0101', 'new');
   perform t_eq('same lead can be redialed after hangup', r ->> 'to', '+12025550101');
   perform public.dialer_mark_call_started(l1, '+13055550000', 'call-2');
+  perform t_su(); -- Read protected table as test owner.
   perform t_eq('attempts count the second number call', (select attempts from public.leads where seq = l1), 2);
   perform t_as(arslan);
-  perform t_fails('second concurrent call is still blocked', format('select public.dialer_claim_call(%s, ''202-555-0102'', ''new'')', l1), 'already has a call in progress');
+  perform t_fails('second concurrent call is still blocked', format('select public.dialer_claim_call(%s, ''202-555-0101'', ''new'')', l1), 'already has a call in progress');
   lead := public.dialer_end_call(l1);
   perform t_eq('manual hang up clears in-progress status', lead ->> 'status', 'Call Ended');
   perform t_su();
@@ -140,7 +142,10 @@ begin
   select seq into l1 from public.leads where company_name = 'L1 blank';
   perform t_as(arslan);
   perform t_fails('bad outcome', format('select public.dialer_set_disposition(%s, ''Booking'')', l1), 'Unsupported lead outcome');
-  perform t_fails('bad email', format('select public.dialer_set_disposition(%s, ''Voicemail'', ''nope'', ''Bob'')', l1), 'valid email');
+  -- Email is free-form CRM text now; directly verify that a non-email value is accepted.
+  perform t_su();
+  perform private.check_contact('nope', 'Bob');
+  perform t_as(arslan);
   r := public.dialer_set_disposition(l1, 'Voicemail', 'bob@example.com', 'Bob', '{"2025550101":"green","junk":"red"}', 'left a message', 'new');
   perform t_eq('next lead is L2', r -> 'nextLead' ->> 'companyName', 'L2 owner only');
   perform t_eq('undo flag', (r ->> 'undoAvailable')::boolean, true);
@@ -218,7 +223,7 @@ declare arslan uuid := '00000000-0000-0000-0000-0000000000b1'; l1 bigint; r json
 begin
   select seq into l1 from public.leads where company_name = 'L1 blank';
   perform t_as(arslan);
-  perform t_fails('save_contact email', format('select public.dialer_save_contact(%s, ''bad@'', ''x'')', l1), 'valid email');
+  perform public.dialer_save_contact(l1, 'bad@', 'x'); -- free-form CRM email must be accepted
   perform t_fails('save_contact person length', format('select public.dialer_save_contact(%s, '''', %L)', l1, repeat('x', 251)), 'too long');
   perform t_fails('notes length', format('select public.dialer_save_notes(%s, %L)', l1, repeat('x', 45001)), 'Notes are too long');
   r := public.dialer_save_contact(l1, 'k@l.co', 'Kim', '{"+12025550101":"orange"}');
@@ -311,4 +316,93 @@ begin
   update public.leads set note = 'edited after push' where id = id1;
   select count(*) into n from public.sync_dirty_leads(100) where id = id1;
   perform t_eq('edit after push is dirty again', n, 1);
+end $t$;
+
+
+-- ---- J: Sheet reconciliation archives stale rows without deleting history.
+do $t$
+declare
+  id1 uuid;
+  was_eligible boolean;
+  n integer;
+  status_value text;
+  attempts_value integer;
+  colors_value jsonb;
+begin
+  insert into public.leads (sheet_name, company_name, company_number, lead_status, industry, attempts, phone_colors, updated_at, synced_at)
+  values ('ArchiveTest', 'Reconciliation lead', '202-555-0198', 'Voicemail 2', 'Keep me', 7,
+          '{"+12025550198":"green"}'::jsonb, now(), now())
+  returning id into id1;
+
+  perform t_as('00000000-0000-0000-0000-0000000000b1');
+  perform t_fails('agents cannot reconcile Sheet rows',
+    'select public.sync_reconcile_sheet_leads(''ArchiveTest'', array[]::uuid[])', 'permission denied');
+  perform t_su();
+
+  perform public.sync_reconcile_sheet_leads('ArchiveTest', array[]::uuid[]);
+  select archived_at is not null into was_eligible from public.leads where id = id1;
+  perform t_eq('missing Sheet row archived, not deleted', was_eligible, true);
+  select count(*) into n from public.leads where id = id1;
+  perform t_eq('archived history remains in database', n, 1);
+  select count(*) into n from public.sync_dirty_leads(100) where id = id1;
+  perform t_eq('archived row is not pushed back to Sheet', n, 0);
+  select private.eligible(l, 'voicemail') into was_eligible from public.leads l where l.id = id1;
+  perform t_eq('archived voicemail is not counted in queue', was_eligible, false);
+
+  -- A partial Sheet payload changes only the supplied field; absent columns stay intact.
+  perform public.sync_reconcile_sheet_leads('ArchiveTest', array[id1]);
+  update public.leads set synced_at = updated_at where id = id1;
+  perform public.sync_import_sheet_updates(jsonb_build_array(jsonb_build_object(
+    'id', id1, 'sheet_name', 'ArchiveTest', 'fields', jsonb_build_object('industry', 'Updated from Sheet')
+  )));
+  select lead_status, attempts, phone_colors into status_value, attempts_value, colors_value
+    from public.leads where id = id1;
+  perform t_eq('missing status column preserves status', status_value, 'Voicemail 2');
+  perform t_eq('missing attempts column preserves attempts', attempts_value, 7);
+  perform t_eq('missing colours column preserves colours', colors_value, '{"+12025550198":"green"}'::jsonb);
+end $t$;
+
+-- ---- E: contact and phone-colour saves are queued for Google Sheets backup
+do $t$
+declare
+  arslan uuid := '00000000-0000-0000-0000-0000000000b1';
+  l1 bigint;
+  saved jsonb;
+  v_updated timestamptz;
+  v_synced timestamptz;
+  v_colors jsonb;
+begin
+  select seq into l1 from public.leads where company_name = 'L1 blank';
+
+  -- Put the row in a clean, already-backed-up state before saving a colour.
+  update public.leads
+     set updated_at = '2000-01-01T00:00:00Z'::timestamptz,
+         synced_at = '2000-01-01T00:00:00Z'::timestamptz
+   where seq = l1;
+
+  perform t_as(arslan);
+  saved := public.dialer_save_contact(
+    l1,
+    'bob@example.com',
+    'Bob',
+    '{"+12025550101":"blue"}'::jsonb
+  );
+  perform t_su();
+
+  select updated_at, synced_at, phone_colors
+    into v_updated, v_synced, v_colors
+    from public.leads
+   where seq = l1;
+
+  perform t_eq('contact and colour save marks lead dirty for Sheet push', v_updated > v_synced, true);
+  perform t_eq('contact and colour save stores selected Sheet colour', v_colors ->> '+12025550101', 'blue');
+  perform t_eq('contact RPC returns saved colour', saved -> 'phoneNumberColors' ->> '+12025550101', 'blue');
+end $t$;
+
+-- ---- K: scheduled Sheets sync validates only the Vault cron token
+DO $t$
+begin
+  perform t_su();
+  perform t_eq('scheduler accepts the configured Vault token', public.sync_cron_authorized('unit-test-cron-secret'), true);
+  perform t_eq('scheduler rejects an incorrect Vault token', public.sync_cron_authorized('not-the-cron-secret'), false);
 end $t$;

@@ -122,11 +122,31 @@ export function createMightyCall({ getEnv, fetchFn = fetch }) {
 export function pickCallerId(numbers, stored) {
   const want = digitsOf(normalizeE164(stored));
   const usable = numbers.filter((n) => n.canCall);
-  return (usable.find((n) => digitsOf(n.number) === want) || usable.find((n) => n.isPrimary) || usable[0])?.number || '';
+  return (usable.find((n) => digitsOf(n.number) === want) || usable.find((n) => n.isPrimary))?.number || '';
 }
 
 // Compare numbers as E.164 digits, so "202-555-0101" (as typed in the Sheet) equals "+12025550101" (as MightyCall reports it).
 const e164Digits = (p) => digitsOf(normalizeE164(p) || p);
+
+const normalizedCallStatus = (call) => String(call && (call.callStatus || call.status) || "")
+  .toLowerCase().replace(/[_-]+/g, " ").trim();
+
+/** True only for a final call record; a ringing/dialing/connected live call stays active. */
+export function isCallTerminal(call) {
+  const status = normalizedCallStatus(call);
+  if (["missed", "no answer", "failed", "canceled", "cancelled", "dropped", "completed", "complete", "ended", "call ended", "voicemail", "rejected", "busy"].includes(status)) return true;
+  const duration = Number(call && (call.duration ?? call.callDuration));
+  if (["connected", "answered"].includes(status)) return Number.isFinite(duration) && duration > 0;
+  if (Number.isFinite(duration) && duration > 0 && !["ringing", "dialing", "in progress", "initiated", "call started"].includes(status)) return true;
+  return false;
+}
+
+/** Indicates the agent/device leg is connected while the call is still active. */
+export function isCallConnected(call) {
+  const status = normalizedCallStatus(call);
+  const participantConnected = Array.isArray(call && call.called) && call.called.some((p) => p && p.isConnected === true);
+  return !isCallTerminal(call) && (participantConnected || ["connected", "answered", "call started", "in progress"].includes(status));
+}
 
 /** Does this MightyCall call record belong to the lead we dialled? lead = dashboard lead JSON. */
 export function callMatchesLead(call, lead, fromNumber) {

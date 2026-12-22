@@ -2,7 +2,7 @@
 // Pure database work runs in Postgres RPCs called straight from the browser; this function never trusts the
 // client: identity comes from the JWT, caller-ID limits from the supervisor's assignments in the database.
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { callMatchesLead, createMightyCall, extractCallId, pickCallerId } from '../_shared/mightycall.js';
+import { callMatchesLead, createMightyCall, extractCallId, isCallConnected, isCallTerminal, pickCallerId } from '../_shared/mightycall.js';
 import { createGoogleSheets, runImport, runPush, supabaseSyncDb } from '../_shared/sheets.js';
 import { digitsOf, requireE164 } from '../_shared/phone.js';
 
@@ -137,16 +137,19 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
   },
 
   async startCall(c, [row, requestedCallerId, destination, mode]) {
-    const claim = await c.rpc('dialer_claim_call', { p_seq: row, p_destination: destination ?? '', p_mode: mode ?? 'new' });
-    let from = ''; let callId = '';
+    // Both ends of the route must be explicit; do not choose an unrequested line or destination.
+    const requestedFrom = requireE164(requestedCallerId, 'Selected caller ID');
+    const requestedTo = requireE164(destination, 'Selected lead phone number');
+    const numbers = await mc.callerIds(c.user, callerOptions(c));
+    const chosen = numbers.find((n: any) => n.canCall && digitsOf(n.number) === digitsOf(requestedFrom));
+    if (!chosen) throw new Error('The exact outbound caller-ID line you selected is not enabled for your account. Choose an assigned line.');
+    const claim = await c.rpc('dialer_claim_call', { p_seq: row, p_destination: requestedTo, p_mode: mode ?? 'new' });
+    const from = chosen.number;
+    let callId = '';
     try {
-      // The caller-ID list is already limited to what the supervisor assigned, so a forged request cannot dial from another number.
-      const numbers = await mc.callerIds(c.user, callerOptions(c));
-      const requested = requestedCallerId ? requireE164(requestedCallerId, 'Selected caller ID') : pickCallerId(numbers, storedCallerId(c));
-      const chosen = numbers.find((n: any) => n.canCall && digitsOf(n.number) === digitsOf(requested));
-      if (!chosen) throw new Error('Selected caller ID is not available for outbound calling in MightyCall. Choose another number.');
-      from = chosen.number;
-      callId = extractCallId(await mc.makeCall(c.user, from, claim.to));
+      const response = await mc.makeCall(c.user, from, claim.to);
+      callId = extractCallId(response);
+      if (!callId) throw new Error('MightyCall accepted the request but returned no call ID. Check the MightyCall call log before trying again; do not redial yet.');
     } catch (e) {
       await c.rpc('dialer_release_call', { p_seq: row }).catch(() => {});
       throw e;
@@ -157,20 +160,24 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
         if (attempt === 2) throw new Error('The call was placed, but saving it failed: ' + (e as Error).message + ' Check the lead before dialing again.');
       }
     }
-    return { success: true, message: 'MightyCall accepted the outbound call request.', rowNumber: row, callId, callIdReturned: !!callId, fromNumber: from, toNumber: claim.to };
+    return { success: true, message: 'MightyCall accepted the request from ' + from + ' to ' + claim.to + '. Waiting for agent connection confirmation.', rowNumber: row, callId, fromNumber: from, toNumber: claim.to };
   },
 
   async pollCallHistory(c, [row]) {
     const ctx = await c.rpc('dialer_poll_context', { p_seq: row });
-    if (ctx.done) return { success: true, lead: ctx.lead, callEnded: true };
+    if (ctx.done) return { success: true, lead: ctx.lead, callEnded: true, callStatus: ctx.lead.lastCallResult || ctx.lead.status || 'Call Ended' };
     if (!ctx.lead.lastDialed) return { success: true, lead: ctx.lead, callEnded: false };
     const calls = await mc.recentCalls(c.user);
     const match = calls.find((call: any) => callMatchesLead(call, ctx.lead, storedCallerId(c)));
     if (!match) return { success: true, lead: ctx.lead, callEnded: false };
     const callId = extractCallId(match);
-    const callStatus = String(match.callStatus || 'Call Ended');
-    const lead = await c.rpc('dialer_apply_call', { p_seq: row, p_call: { callId, callStatus, dateTimeUtc: match.dateTimeUtc, duration: match.duration } });
-    return { success: true, lead, callEnded: true, callId, callStatus, duration: match.duration || '' };
+    const callStatus = String(match.callStatus || match.status || '');
+    const agentConnected = isCallConnected(match);
+    if (!isCallTerminal(match)) {
+      return { success: true, lead: ctx.lead, callEnded: false, callStatus, agentConnected, callId };
+    }
+    const lead = await c.rpc('dialer_apply_call', { p_seq: row, p_call: { callId, callStatus: callStatus || 'Call Ended', dateTimeUtc: match.dateTimeUtc, duration: match.duration } });
+    return { success: true, lead, callEnded: true, callId, callStatus: callStatus || 'Call Ended', duration: match.duration || '' };
   },
 
   async endCall(c, [row]) {
@@ -183,13 +190,28 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
 
   // An agent syncs new and changed rows from THEIR OWN Sheet tab only; unsynced app edits are protected.
   async importMyLeads(c) {
-    const since = new Date(Date.now() - 5_000).toISOString(); // brief click debounce; scheduled imports now run every 15 seconds
-    const { data: recent } = await svc.from('sync_runs').select('id').eq('kind', 'import').gt('started_at', since).limit(1);
-    if (recent?.length) throw new Error('Leads were just imported. Wait a few seconds and try again.');
-    const summary: any = await recordRun('import', () => runImport({ db: syncDb, google, tabs: [c.user.sheet_name] }));
+    let summary: any;
+    try {
+      summary = await recordRun('import', () => runImport({ db: syncDb, google, tabs: [c.user.sheet_name] }));
+    } catch (error) {
+      if (String((error as Error).message || '').includes('A sync is already running')) {
+        return { success: true, busy: true, imported: 0, updated: 0, matched: 0, archived: 0, rowsRead: 0 };
+      }
+      throw error;
+    }
     const tab = summary[c.user.sheet_name] ?? {};
     if (tab.error) throw new Error(`${c.user.sheet_name}: ${tab.error}`);
-    return { success: true, imported: tab.imported ?? 0, updated: tab.updated ?? 0, rowsRead: tab.rowsRead ?? 0 };
+    return {
+      success: true,
+      imported: tab.imported ?? 0,
+      updated: tab.updated ?? 0,
+      matched: tab.matched ?? 0,
+      archived: tab.archived ?? 0,
+      revived: tab.revived ?? 0,
+      protected: tab.protected ?? 0,
+      activeRows: tab.activeRows ?? 0,
+      rowsRead: tab.rowsRead ?? 0,
+    };
   },
 
   // ---- supervisor
@@ -233,13 +255,17 @@ Deno.serve(async (req) => {
     const action = String(body.action ?? '');
     const args = Array.isArray(body.args) ? body.args : [];
 
-    // Scheduled backup (pg_cron / any scheduler): authenticated by a shared secret instead of a user session.
+    // Scheduled backup: authenticate against the same Vault secret used by pg_cron.
     const cron = req.headers.get('x-cron-secret');
     if (cron) {
-      if (!env('CRON_SECRET') || cron !== env('CRON_SECRET')) throw new HttpError(401, 'Invalid cron secret.');
-      if (action !== 'cronSync') throw new HttpError(400, 'Unknown action.');
-      // Import first so brand-new rows get their Lead ID, then mirror everything back.
-      return reply(req, 200, { ok: true, data: { import: await doImport(), push: await doPush() } });
+      const { data: cronAuthorized, error: cronAuthError } = await svc.rpc('sync_cron_authorized', { p_token: cron });
+      if (cronAuthError || cronAuthorized !== true) throw new HttpError(401, 'Invalid cron secret.');
+      if (action === 'cronImport') return reply(req, 200, { ok: true, data: await doImport() });
+      if (action === 'cronPush') return reply(req, 200, { ok: true, data: await doPush() });
+      if (action === 'cronSync') {
+        return reply(req, 200, { ok: true, data: { import: await doImport(), push: await doPush() } });
+      }
+      throw new HttpError(400, 'Unknown scheduled action.');
     }
 
     const jwt = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');

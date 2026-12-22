@@ -21,6 +21,56 @@ export const EVENTS_TAB = 'CallEvents';
 const EVENT_HEADERS = ['Received At', 'Event ID', 'Call ID', 'Event Timestamp', 'Event Type', 'From', 'To', 'Extension',
   'Call Duration', 'System Disposition', 'Agent Disposition'];
 
+
+const PHONE_COLOR_RGB = {
+  orange: { red: 245 / 255, green: 158 / 255, blue: 11 / 255 },
+  green: { red: 22 / 255, green: 163 / 255, blue: 74 / 255 },
+  red: { red: 220 / 255, green: 38 / 255, blue: 38 / 255 },
+  blue: { red: 37 / 255, green: 99 / 255, blue: 235 / 255 },
+};
+
+function phoneDigits(value) { return String(value ?? '').replace(/\D/g, ''); }
+function phoneColorLookupKeys(value) {
+  const digits = phoneDigits(value);
+  if (!digits) return [];
+  const keys = [digits];
+  if (digits.length === 10) keys.push(`1${digits}`);
+  if (digits.length === 11 && digits.startsWith('1')) keys.push(digits.slice(1));
+  return keys;
+}
+
+/** Rich-text runs colour each phone separately, including multiple owner numbers in one Sheet cell. */
+export function phoneColorRuns(value, phoneColors = {}) {
+  const text = String(value ?? '');
+  if (!text) return [];
+  const colours = new Map();
+  for (const [number, colour] of Object.entries(phoneColors || {})) {
+    if (PHONE_COLOR_RGB[colour]) {
+      for (const key of phoneColorLookupKeys(number)) colours.set(key, colour);
+    }
+  }
+
+  const runs = [];
+  const parts = text.split(/([,;|\/\n]+)/);
+  let offset = 0;
+  for (const part of parts) {
+    if (!/^[,;|\/\n]+$/.test(part)) {
+      const leading = part.match(/^\s*/)?.[0].length || 0;
+      const phone = part.trim();
+      const colour = phoneColorLookupKeys(phone).map((key) => colours.get(key)).find(Boolean);
+      if (phone && colour) {
+        const startIndex = offset + leading;
+        const endIndex = startIndex + phone.length;
+        runs.push({ startIndex, format: { foregroundColor: PHONE_COLOR_RGB[colour] } });
+        // Restore the cell's normal text style after this phone number.
+        if (endIndex < text.length) runs.push({ startIndex: endIndex, format: {} });
+      }
+    }
+    offset += part.length;
+  }
+  return runs.sort((a, b) => a.startIndex - b.startIndex);
+}
+
 const ALIASES = {
   'phone number': 'Company Number', phone: 'Company Number', 'contact name': 'Name', status: 'Lead Status',
   notes: 'Note', city: 'Location', 'web site': 'Website', linkedin: 'LinkedIn URL', 'person on call': 'Person On call',
@@ -46,7 +96,8 @@ export function parseSheetRow(headers, row) {
   const fields = {};
   for (const [header, column, kind] of COLUMNS) {
     const i = headers.indexOf(header);
-    fields[column] = parseCell(kind, i >= 0 ? row[i] : '');
+    // A column removed from the Sheet is not an instruction to erase its database value.
+    if (i >= 0) fields[column] = parseCell(kind, row[i]);
   }
   const idAt = headers.indexOf(ID_HEADER);
   return { fields, id: idAt >= 0 ? String(row[idAt] ?? '').trim() : '' };
@@ -82,7 +133,54 @@ function sameSheetValue(kind, sheetValue, dbValue) {
   return String(sheetValue ?? '').trim() === String(dbValue ?? '').trim();
 }
 function sameSheetFields(fields, lead) {
-  return COLUMNS.every(([, column, kind]) => sameSheetValue(kind, fields[column], lead[column]));
+  return COLUMNS
+    .filter(([, column]) => Object.prototype.hasOwnProperty.call(fields, column))
+    .every(([, column, kind]) => sameSheetValue(kind, fields[column], lead[column]));
+}
+
+// Recover a Sheet row when its Lead ID cell was cleared. A phone must overlap,
+// the primary Company Number must agree, and populated identity fields may not conflict.
+function identityScore(fields, lead) {
+  const digits = (value) => String(value ?? '').replace(/\D/g, '');
+  const phones = (record) => {
+    const all = [record.company_number, ...String(record.owner_number ?? '').split(/[,;|\n/]+/)];
+    return new Set(all.map(digits).filter(Boolean));
+  };
+  const leftPhones = phones(fields);
+  const rightPhones = phones(lead);
+  if (![...leftPhones].some((phone) => rightPhones.has(phone))) return 0;
+
+  const leftCompany = digits(fields.company_number);
+  const rightCompany = digits(lead.company_number);
+  if (leftCompany && rightCompany && leftCompany !== rightCompany) return 0;
+  // An exact primary company-number match remains reliable if the Sheet user
+  // intentionally cleared or renamed the company/contact text fields.
+  if (leftCompany && rightCompany && leftCompany === rightCompany) return 10;
+
+  const normalise = (value, column) => {
+    let result = String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (column === 'website' || column === 'linkedin_url') {
+      result = result.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/$/, '');
+    }
+    return result;
+  };
+  const identifiers = ['company_name', 'contact_name', 'email', 'website', 'linkedin_url'];
+  let agreements = 0;
+  let leftHasIdentifier = false;
+  let rightHasIdentifier = false;
+  for (const column of identifiers) {
+    const hasSheetColumn = Object.prototype.hasOwnProperty.call(fields, column);
+    const left = hasSheetColumn ? normalise(fields[column], column) : '';
+    const right = normalise(lead[column], column);
+    if (left) leftHasIdentifier = true;
+    if (right) rightHasIdentifier = true;
+    if (left && right) {
+      if (left !== right) return 0;
+      agreements++;
+    }
+  }
+  if (agreements) return agreements;
+  return !leftHasIdentifier && !rightHasIdentifier ? 1 : 0;
 }
 /** Cells we own on one lead: Map(column index -> value). Columns the team added themselves are never touched. */
 export function leadCells(headers, lead) {
@@ -123,6 +221,7 @@ async function signJwt(sa) {
 
 export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
   let cached = null;
+  let sheetIds = new Map();
   const sheetId = () => {
     const id = getEnv('GOOGLE_SHEET_ID');
     if (!id) throw new Error('GOOGLE_SHEET_ID is not set in the edge function secrets.');
@@ -153,8 +252,10 @@ export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
   const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
   return {
     async tabs() {
-      const m = await api('?fields=properties.title,sheets.properties.title');
-      return { title: m.properties?.title || '', tabs: (m.sheets || []).map((s) => s.properties.title) };
+      const m = await api('?fields=properties.title,sheets.properties.sheetId,sheets.properties.title');
+      const sheets = (m.sheets || []).map((s) => ({ title: s.properties.title, sheetId: s.properties.sheetId }));
+      sheetIds = new Map(sheets.map((s) => [s.title, s.sheetId]));
+      return { title: m.properties?.title || '', tabs: sheets.map((s) => s.title), sheets };
     },
     async read(tab) {
       const r = await api(`/values/${encodeURIComponent(a1(tab, 'A1:ZZ'))}?valueRenderOption=FORMATTED_VALUE`);
@@ -164,7 +265,23 @@ export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
       for (let i = 0; i < data.length; i += 300) await post('/values:batchUpdate', { valueInputOption: 'RAW', data: data.slice(i, i + 300) });
     },
     async append(tab, rows) {
-      if (rows.length) await post(`/values/${encodeURIComponent(a1(tab, 'A1'))}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { values: rows });
+      if (!rows.length) return null;
+      const result = await post(`/values/${encodeURIComponent(a1(tab, 'A1'))}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { values: rows });
+      return result.updates?.updatedRange || null;
+    },
+    async formatPhoneColors(tab, cells) {
+      const id = sheetIds.get(tab);
+      if (!Number.isInteger(id)) throw new Error(`Could not find the Google Sheets tab ID for "${tab}".`);
+      const requests = cells.map(({ row, column, textFormatRuns }) => ({
+        updateCells: {
+          range: { sheetId: id, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: column, endColumnIndex: column + 1 },
+          rows: [{ values: [{ textFormatRuns }] }],
+          fields: 'textFormatRuns',
+        },
+      }));
+      for (let i = 0; i < requests.length; i += 300) {
+        await post(':batchUpdate', { requests: requests.slice(i, i + 300) });
+      }
     },
     addTab: (title) => post(':batchUpdate', { requests: [{ addSheet: { properties: { title } } }] }),
   };
@@ -175,53 +292,114 @@ export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
 
 export async function runImport({ db, google, tabs }) {
   const summary = {};
-  const existing = new Set((await google.tabs()).tabs);
+  const existingTabs = new Set((await google.tabs()).tabs);
   for (const tab of tabs) {
-    if (!existing.has(tab)) { summary[tab] = { error: 'Tab not found in the spreadsheet.' }; continue; }
+    if (!existingTabs.has(tab)) { summary[tab] = { error: 'Tab not found in the spreadsheet.' }; continue; }
     const values = await google.read(tab);
     const headers = (values[0] || []).map(canonicalHeader);
     if (!headers.includes('Company Number') && !headers.includes('Company Name')) {
-      summary[tab] = { error: 'Header row not recognised (row 1 needs Company Name / Company Number).' }; continue;
+      summary[tab] = { error: 'Header row not recognised (row 1 needs Company Name / Company Number).' };
+      continue;
     }
+
     let idCol = headers.indexOf(ID_HEADER);
+    let addedIdColumn = false;
     if (idCol < 0) {
-      idCol = headers.length; headers.push(ID_HEADER);
+      idCol = headers.length;
+      headers.push(ID_HEADER);
+      addedIdColumn = true;
       await google.writeCells([{ range: a1(tab, `${colLetter(idCol + 1)}1`), values: [[ID_HEADER]] }]);
     }
+
     const existingRows = await db.leadsForTab(tab);
     const known = new Map(existingRows.map((lead) => [String(lead.id), lead]));
+    // Prefer active and newest copies when recovering a repeatedly imported row.
+    const candidates = existingRows.slice().sort((left, right) =>
+      Number(Boolean(left.archived_at)) - Number(Boolean(right.archived_at)) ||
+      Number(right.seq || 0) - Number(left.seq || 0)
+    );
+    const claimed = new Set();
     const stamp = new Date().toISOString();
-    const fresh = []; const updates = []; const ids = [];
+    const fresh = [];
+    const updates = [];
+    const seenIds = [];
+    const idValues = [];
+    let matched = 0;
+
     for (const row of values.slice(1)) {
-      const { fields, id } = parseSheetRow(headers, row);
-      const blank = !fields.company_name && !fields.company_number && !fields.owner_number;
-      if (blank) { ids.push(id); continue; }
-      if (id && known.has(id)) {
-        const existingLead = known.get(id);
-        ids.push(id);
-        const dbIsSynced = Boolean(existingLead.synced_at) &&
-          Date.parse(existingLead.updated_at) <= Date.parse(existingLead.synced_at);
-        // Do not overwrite app changes that have not yet reached the Sheet.
-        if (dbIsSynced && !sameSheetFields(fields, existingLead)) updates.push({ id, sheet_name: tab, fields });
+      const parsed = parseSheetRow(headers, row);
+      const fields = parsed.fields;
+      const originalId = parsed.id;
+      const blank = !fields.company_name && !fields.company_number && !fields.owner_number &&
+        !fields.contact_name && !fields.email && !fields.website && !fields.linkedin_url;
+      if (blank) {
+        idValues.push('');
         continue;
       }
-      const newId = isUuid(id) ? id : crypto.randomUUID();
-      // A missing DB row with a valid Lead ID is restored; unknown Sheet rows receive a new ID.
-      fresh.push({ id: newId, sheet_name: tab, ...fields, updated_at: stamp, synced_at: stamp });
-      ids.push(newId);
+
+      let existingLead = originalId && known.has(originalId) && !claimed.has(originalId)
+        ? known.get(originalId)
+        : null;
+      let restoredByIdentity = false;
+      if (!existingLead) {
+        existingLead = candidates.find((candidate) =>
+          !claimed.has(String(candidate.id)) && identityScore(fields, candidate) > 0
+        ) || null;
+        restoredByIdentity = Boolean(existingLead);
+      }
+
+      if (!existingLead) {
+        const newId = isUuid(originalId) && !known.has(originalId) ? originalId : crypto.randomUUID();
+        fresh.push({ id: newId, sheet_name: tab, ...fields, updated_at: stamp, synced_at: stamp });
+        seenIds.push(newId);
+        idValues.push(newId);
+        continue;
+      }
+
+      const leadId = String(existingLead.id);
+      claimed.add(leadId);
+      seenIds.push(leadId);
+      idValues.push(leadId);
+      if (restoredByIdentity) matched++;
+
+      const dbIsSynced = Boolean(existingLead.synced_at) &&
+        Date.parse(existingLead.updated_at) <= Date.parse(existingLead.synced_at);
+      // Unsynced dashboard edits still win over older Sheet values.
+      if (dbIsSynced && !sameSheetFields(fields, existingLead)) {
+        updates.push({ id: leadId, sheet_name: tab, fields });
+      }
     }
+
     for (let i = 0; i < fresh.length; i += 200) await db.insertLeads(fresh.slice(i, i + 200));
     let updated = 0;
     for (let i = 0; i < updates.length; i += 100) updated += await db.updateLeadsFromSheet(updates.slice(i, i + 100));
-    if (fresh.length) {
-      const L = colLetter(idCol + 1);
-      await google.writeCells([{ range: a1(tab, `${L}2:${L}${ids.length + 1}`), values: ids.map((x) => [x]) }]);
+
+    // Rewrite the complete ID column when IDs were restored, generated or cleared on blank rows.
+    const idColumnLetter = colLetter(idCol + 1);
+    const originalIds = values.slice(1).map((row) => String(row[idCol] ?? '').trim());
+    const idsChanged = addedIdColumn || idValues.some((id, index) => id !== originalIds[index]);
+    if (idsChanged && idValues.length) {
+      await google.writeCells([{
+        range: a1(tab, `${idColumnLetter}2:${idColumnLetter}${idValues.length + 1}`),
+        values: idValues.map((id) => [id]),
+      }]);
     }
-    summary[tab] = { rowsRead: values.length - 1, imported: fresh.length, updated };
+
+    // The Sheet is the row-set source of truth. Archive removed copies, never delete call history.
+    const reconciliation = await db.reconcileSheetRows(tab, seenIds);
+    summary[tab] = {
+      rowsRead: values.length - 1,
+      imported: fresh.length,
+      updated,
+      matched,
+      archived: Number(reconciliation?.archived) || 0,
+      revived: Number(reconciliation?.revived) || 0,
+      protected: Number(reconciliation?.protected) || 0,
+      activeRows: Number(reconciliation?.activeRows) || seenIds.length,
+    };
   }
   return summary;
 }
-
 export async function runPush({ db, google, maxRounds = 5 }) {
   const out = { updated: 0, appended: 0, callEvents: 0, errors: {} };
   const existing = new Set((await google.tabs()).tabs);
@@ -238,12 +416,22 @@ export async function runPush({ db, google, maxRounds = 5 }) {
       const idCol = headers.indexOf(ID_HEADER);
       if (idCol < 0) { out.errors[tab] = 'No "Lead ID" column yet. Run Import first; it stamps every row.'; continue; }
       const rowOf = new Map(values.slice(1).map((r, i) => [String(r[idCol] ?? '').trim(), i + 2]));
-      const updates = []; const appends = [];
+      const updates = []; const appends = []; const appendLeads = []; const formatCells = [];
+      const addPhoneFormatting = (lead, rowNumber) => {
+        for (const [header, column] of [['Company Number', 'company_number'], ['Owner Number', 'owner_number']]) {
+          const col = headers.indexOf(header);
+          const value = String(lead[column] ?? '');
+          if (col < 0 || !value) continue;
+          // An empty run list deliberately clears an old colour when the user selects Clear.
+          formatCells.push({ row: rowNumber, column: col, textFormatRuns: phoneColorRuns(value, lead.phone_colors) });
+        }
+      };
       for (const lead of leads) {
         const row = rowOf.get(lead.id);
         const cells = leadCells(headers, lead);
         if (!row) {
           appends.push(headers.map((_, i) => (i === idCol ? lead.id : cells.has(i) ? cells.get(i) : '')));
+          appendLeads.push(lead);
         } else {
           for (const [from, to] of runs(cells.keys())) {
             updates.push({
@@ -251,11 +439,18 @@ export async function runPush({ db, google, maxRounds = 5 }) {
               values: [Array.from({ length: to - from + 1 }, (_, k) => cells.get(from + k))],
             });
           }
+          addPhoneFormatting(lead, row);
         }
         pushed.push(lead);
       }
       await google.writeCells(updates);
-      await google.append(tab, appends);
+      const appendRange = await google.append(tab, appends);
+      const appendStart = appendRange ? Number(/![A-Z]+(\d+)/i.exec(appendRange)?.[1]) : NaN;
+      const firstAppendRow = Number.isFinite(appendStart) ? appendStart : values.length + 1;
+      appendLeads.forEach((lead, index) => addPhoneFormatting(lead, firstAppendRow + index));
+      if (formatCells.length && typeof google.formatPhoneColors === 'function') {
+        await google.formatPhoneColors(tab, formatCells);
+      }
       out.updated += leads.length - appends.length; out.appended += appends.length;
     }
     if (!pushed.length) break; // nothing could be pushed (e.g. only missing tabs): stop instead of looping on the same rows
@@ -289,6 +484,11 @@ export function supabaseSyncDb(svc) {
       const { data, error } = await svc.rpc('sync_import_sheet_updates', { p_rows: rows });
       fail(error);
       return Number(data) || 0;
+    },
+    async reconcileSheetRows(tab, ids) {
+      const { data, error } = await svc.rpc('sync_reconcile_sheet_leads', { p_sheet_name: tab, p_seen_ids: ids });
+      fail(error);
+      return data || {};
     },
     async dirtyLeads(limit) { const { data, error } = await svc.rpc('sync_dirty_leads', { p_limit: limit }); fail(error); return data; },
     async markSynced(leads) {

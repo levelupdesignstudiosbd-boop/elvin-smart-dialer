@@ -105,7 +105,7 @@ function installFakes() {
   // Fake Chrome extension bridge: answers the page's postMessage requests (jsdom omits event.source).
   w.postMessage = (msg) => {
     if (!msg || msg.channel !== 'ELVIN_SMART_DIALER_PAGE') return;
-    const response = { ok: true, bridgeReached: true, paired: true, mightyCallTabFound: true, extensionVersion: '2.4.0' };
+    const response = { ok: true, bridgeReached: true, paired: true, mightyCallTabFound: true, extensionVersion: '2.4.2', webPhoneReady: true, webPhone: { available: true, phoneStatus: 'registered', userStatus: 'available' } };
     setTimeout(() => w.dispatchEvent(new w.MessageEvent('message', { data: { channel: 'ELVIN_SMART_DIALER_EXTENSION', requestId: msg.requestId, response }, source: w })), 0);
   };
 }
@@ -127,6 +127,7 @@ before(async () => {
   await admin.query(`drop database if exists ${DB} with (force)`); await admin.query(`create database ${DB}`);
   const psql = (f) => execFileSync('psql', ['-q', '-v', 'ON_ERROR_STOP=1', '-d', DB, '-f', f], { stdio: ['ignore', 'ignore', 'inherit'] });
   psql(ROOT + 'tests/sql/00_supabase_stub.sql'); psql(ROOT + 'supabase/migrations/20261219000000_init.sql');
+  psql(ROOT + 'supabase/migrations/20261222144900_require_explicit_dial_destination.sql');
   db = new pg.Pool({ database: DB });
   db.on('error', () => {}); // an idle connection dropped during teardown is not a test failure
   await sql(`insert into auth.users (id, email) values ('${ID.saif}', 's@x'), ('${ID.muq}', 'm@x'), ('${ID.arslan}', 'a@x')`);
@@ -173,14 +174,14 @@ test('agent: signs in, sees their queue and only their assigned caller IDs, no S
   await waitFor(() => $('callerIdSelect') && $('callerIdSelect').options.length === 2, 'two assigned caller IDs');
   assert.deepEqual([...$('callerIdSelect').options].map((o) => o.value), ['+13055550000', '+13055550001']);
   assert.match($('queueList').textContent, /Beta Roofing/);
-  await waitFor(() => /MightyCall ready/.test($('extensionPill').textContent), 'extension pill ready');
+  await waitFor(() => /WebPhone ready/.test($('extensionPill').textContent), 'extension pill ready');
   await assert.rejects(w.ElvinApi.call('adminOverview'), /Supervisor access/);
 });
 
 test('agent: dial, pick Voicemail, Save & Next, then Undo restores the lead', opts, async () => {
   await waitFor(() => !$('dialBtn').disabled, 'Dial enabled');
   $('dialBtn').click();
-  await waitFor(() => /ringing/.test($('callPill').textContent), 'call started');
+  await waitFor(() => /Waiting for agent connection/.test($('callPill').textContent), 'call request accepted without assuming connection');
   const [started] = await sql("select lead_status, attempts, call_id from public.leads where company_name = 'Acme Plumbing'");
   assert.deepEqual(started, { lead_status: 'Call Initiated', attempts: 1, call_id: 'call-ui' });
   assert.equal(((await sql('select selected_caller_id from public.profiles where id = $1', [ID.arslan]))[0]).selected_caller_id, '+13055550000');
@@ -205,9 +206,15 @@ test('agent: dial, pick Voicemail, Save & Next, then Undo restores the lead', op
 
 test('agent: Next skips without changing anything; Voicemail queue is separate and empty', opts, async () => {
   await waitFor(() => !$('nextBtn').disabled, 'Next enabled');
+  $('leadEmailInput').value = 'sales/lead';
+  $('leadEmailInput').dispatchEvent(new w.Event('input'));
   $('nextBtn').click();
-  await waitFor(() => $('leadContent').textContent.includes('Beta Roofing'), 'skipped to the next lead');
-  assert.deepEqual((await sql("select lead_status, attempts from public.leads where company_name = 'Acme Plumbing'"))[0], { lead_status: '', attempts: 1 });
+  await waitFor(() => $('leadContent').textContent.includes('Beta Roofing'), 'Next ignores email punctuation and skips to the next lead');
+  const ownerLines = [...$('leadContent').querySelectorAll('[data-lead-phone]')];
+  assert.deepEqual(ownerLines.map(button => button.dataset.leadPhone), ['202-555-0102', '202-555-0103']);
+  assert.match(ownerLines[0].textContent, /Line 1 · Owner Number 1/);
+  assert.match(ownerLines[1].textContent, /Line 2 · Owner Number 2/);
+  assert.deepEqual((await sql("select lead_status, attempts, email from public.leads where company_name = 'Acme Plumbing'"))[0], { lead_status: '', attempts: 1, email: 'sales/lead' });
   assert.match($('leadContent').textContent, /202-555-0102/); // owner-only lead offers its owner numbers
 
   await waitFor(() => !$('voicemailDialingModeBtn').disabled, 'queue switch enabled');

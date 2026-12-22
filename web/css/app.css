@@ -207,7 +207,8 @@ body.menu-open { overflow: hidden; }
 
 .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(330px, 1fr); gap: 12px; }
 .lead-shell { display: flex; min-height: 0; }
-.lead-card { flex: 1; padding: 22px 26px 24px; overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.lead-card { flex: 1; padding: 22px 26px 24px; overflow: auto; scrollbar-width: none; -ms-overflow-style: none; overscroll-behavior: contain; }
+.lead-card::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .lead-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .lead-name { margin: 14px 0 4px; font-size: clamp(30px, 3.4vw, 54px); font-weight: 680; line-height: 1; letter-spacing: -0.045em; overflow-wrap: anywhere; }
 .contact { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
@@ -310,9 +311,82 @@ select:focus, .info-edit-input:focus { outline: none; box-shadow: inset 0 0 0 1.
 
 /* ---------- responsive ---------- */
 @media (min-width: 1081px) {
-  html, body { height: 100%; overflow: hidden; }
-  .app { height: 100dvh; padding-bottom: 12px; }
+  html, body { width: 100%; height: 100%; overflow: hidden; }
+  body { overscroll-behavior: none; }
+  .app { width: 100%; height: 100dvh; min-height: 0; padding: 68px 10px 8px; overflow: hidden; }
+  .views { min-height: 0; overflow: hidden; }
+  #view-dialer { min-height: 0; gap: 8px; overflow: hidden; }
+  #view-dialer > .bezel:first-child { flex: 0 0 auto; }
+  .strip-core { gap: 6px 8px; padding: 6px 9px; }
+  .seg-btn { padding: 6px 10px; font-size: 11px; }
+  .strip-core > .pill { max-width: 210px; padding: 4px 8px; font-size: 10px; }
+  .strip-group { gap: 5px; }
+  .strip-group .btn.sm { --h: 28px; padding: 0 9px; font-size: 10px; }
+  .workspace { min-height: 0; grid-template-columns: minmax(0, 1.9fr) minmax(300px, 1fr); gap: 8px; overflow: hidden; }
+  .lead-shell { min-height: 0; overflow: hidden; }
+  .lead-card { display: flex; min-height: 0; flex-direction: column; gap: 7px; padding: 12px 14px; overflow: hidden; }
+  #leadContent { display: flex; flex: 1 1 auto; min-height: 0; flex-direction: column; justify-content: space-between; gap: 5px; overflow: hidden; }
+  #leadContent > * { min-width: 0; }
+  #leadContent > .lead-name { margin: 1px 0 0; font-size: clamp(25px, 2.6vw, 38px); line-height: 0.98; }
+  #leadContent > .contact { margin: 0; font-size: 12px; }
+  #leadContent > .well { margin-top: 0; padding: 9px 10px; }
+  #leadContent .field-label { margin-bottom: 4px; font-size: 9px; }
+  #leadContent .phone-choice-list { gap: 6px; }
+  #leadContent .phone-choice-wrap { flex: 1 1 150px; }
+  #leadContent .phone-choice-main { min-height: 44px; padding: 6px 34px 6px 10px; }
+  #leadContent .phone-choice-main span { font-size: 9px; }
+  #leadContent .phone-choice-main strong { font-size: 12px; }
+  #leadContent .phone-color-trigger { top: 8px; right: 8px; width: 18px; height: 18px; border-radius: 6px; }
+  #leadContent .caller-id-status { margin-top: 4px; font-size: 10px; }
+  #leadContent .info-grid { gap: 6px; margin-top: 0; }
+  #leadContent .info-box { padding: 7px 9px; }
+  #leadContent .info-label { margin-bottom: 3px; font-size: 9px; }
+  #leadContent .info-value { font-size: 11px; }
+  #leadContent .info-edit-input { min-height: 30px; padding: 0 8px; font-size: 11px; }
+  #leadContent .note-row, #leadContent .call-status, #leadContent .actions, #leadContent .outcome-actions { gap: 6px; margin-top: 0; }
+  #leadContent .note-row .btn { --h: 28px; padding: 0 10px; font-size: 10px; }
+  #leadContent .call-status { font-size: 10px; }
+  #leadContent .caller-id-select { min-height: 31px; }
+  #leadContent .actions .btn, #leadContent .outcome-actions .btn { --h: 34px; padding: 0 10px; font-size: 10px; }
+  #leadContent .btn.lg { --h: 38px; }
+  .side { min-height: 0; gap: 8px; }
+  .side .panel { padding: 11px; }
+  .stat { padding: 9px 11px; }
+  .stat strong { font-size: 23px; }
+  .notes { min-height: 0; padding: 9px 10px; font-size: 11px; }
+  .desc-workflow { gap: 5px; margin-top: 6px; }
+  .desc-workflow select, .desc-workflow .btn { min-height: 31px; font-size: 10px; }
+  .desc-workflow .btn { --h: 31px; padding: 0 8px; }
+  .queue-list { max-height: none; gap: 4px; overflow: hidden; }
+  .queue-item { padding: 6px 8px; }
   .side > .bezel:last-child .bezel-core { overflow: hidden; }
+}
+@media (min-width: 1081px) and (max-height: 820px) {
+  .app { padding-top: 62px; padding-bottom: 6px; }
+  #view-dialer { gap: 6px; }
+  .strip-core { gap: 4px 6px; padding: 4px 8px; }
+  .workspace { gap: 6px; }
+  .lead-card { gap: 4px; padding: 8px 10px; }
+  #leadContent { gap: 3px; }
+  #leadContent > .lead-name { font-size: clamp(23px, 2.4vw, 32px); }
+  #leadContent > .well { padding: 6px 8px; }
+  #leadContent .phone-choice-main { min-height: 38px; }
+  #leadContent .info-box { padding: 5px 7px; }
+  #leadContent .info-edit-input { min-height: 28px; }
+  #leadContent .actions .btn, #leadContent .outcome-actions .btn { --h: 30px; }
+  .side .panel { padding: 8px; }
+  .stat { padding: 7px 9px; }
+  .stat strong { font-size: 20px; }
+  .queue-item { padding: 5px 7px; }
+}
+@media (min-width: 1081px) and (max-height: 700px) {
+  .app { padding: 58px 8px 4px; }
+  .island { top: 6px; }
+  #leadContent .phone-choice-main { min-height: 34px; }
+  #leadContent .phone-choice-main strong { font-size: 11px; }
+  #leadContent .info-label { font-size: 8px; }
+  #leadContent .info-value { font-size: 10px; }
+  #leadContent .actions .btn, #leadContent .outcome-actions .btn { --h: 28px; }
 }
 @media (max-width: 1080px) {
   .workspace { grid-template-columns: 1fr; }

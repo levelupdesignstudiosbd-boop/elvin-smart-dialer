@@ -95,6 +95,33 @@ async function run(target, op, which) {
   return results.filter(r => r.result).map(r => ({ frameId: r.frameId, ...r.result }));
 }
 
+// Read-only WebPhone health check in the page's main world. A tab existing is not proof
+// that the agent's phone is registered or that the user's availability is set to Available.
+async function getWebPhoneStatus(tabId) {
+  try {
+    const results = await timeout(chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      world: "MAIN",
+      func: async () => {
+        const api = window.MightyCallWebPhone;
+        if (!api?.Phone || typeof api.Phone.Status !== "function") return { available: false };
+        let phoneStatus = "unknown";
+        let userStatus = "unknown";
+        try { phoneStatus = String(api.Phone.Status() || "unknown").toLowerCase(); } catch { /* SDK still loading */ }
+        try {
+          if (typeof api.Profile?.GetUserStatus === "function") {
+            userStatus = String(await api.Profile.GetUserStatus() || "unknown").toLowerCase();
+          }
+        } catch { /* presence endpoint may not be ready */ }
+        return { available: true, phoneStatus, userStatus };
+      }
+    }), 4000);
+    return results?.find(item => item.result?.available)?.result || results?.find(item => item.result)?.result || { available: false };
+  } catch (error) {
+    return { available: false, error: error.message };
+  }
+}
+
 // All visible matches for a taught button, across every MightyCall tab and frame.
 async function locate(which) {
   const tabs = await chrome.tabs.query({ url: MC_URLS });
@@ -121,13 +148,23 @@ async function handle({ action, requestId, accessToken, leadRow }, tab) {
     const tabs = await chrome.tabs.query({ url: MC_URLS });
     const t = await chrome.storage.local.get(["btn_answer", "btn_hangup"]);
     const answerTaught = isSig(t.btn_answer), hangUpTaught = isSig(t.btn_hangup);
+    const phoneChecks = await Promise.all(tabs.map(tab => getWebPhoneStatus(tab.id)));
+    const webPhone = phoneChecks.find(s => s.available && ["ready", "registered"].includes(s.phoneStatus))
+      || phoneChecks.find(s => s.available) || { available: false };
+    // DND blocks inbound routing, but MightyCall allows outbound calls in DND.
+    const webPhoneReady = webPhone.available
+      ? ["ready", "registered"].includes(webPhone.phoneStatus)
+      : null;
     const code = !tabs.length ? "MIGHTYCALL_TAB_NOT_FOUND"
       : !(answerTaught && hangUpTaught) ? "BUTTONS_NOT_TAUGHT"
-      : !isPaired ? "NOT_PAIRED" : "READY";
+      : !isPaired ? "NOT_PAIRED"
+      : webPhoneReady === false ? "WEBPHONE_NOT_READY"
+      : !webPhone.available ? "WEBPHONE_STATUS_UNKNOWN" : "READY";
     const missing = [!answerTaught && "Answer", !hangUpTaught && "Hang Up"].filter(Boolean);
     const transcription = (await sess.get("tx_active")) ? "active" : (await sess.get("tx_prepared")) ? "prepared" : "idle";
     return {
       ok: true, paired: isPaired, mightyCallTabFound: tabs.length > 0, answerTaught, hangUpTaught, code, transcription,
+      webPhone, webPhoneReady,
       extensionId: chrome.runtime.id,
       ...(missing.length ? { message: "Not taught on this extension install: " + missing.join(" and ") + ". See README (recovery)." } : {})
     };
@@ -177,7 +214,19 @@ async function handle({ action, requestId, accessToken, leadRow }, tab) {
   for (let i = 0; i < 6; i++) {
     await sleep(300);
     const [now] = await run(target, "count", which).catch(() => []);
-    if (now && !now.count) return { ok: true, code: "CONFIRMED", message: label + " done." };
+    if (now && !now.count) {
+      if (which === "answer") {
+        const phone = await getWebPhoneStatus(target.tabId);
+        if (!phone.available) {
+          return no("ANSWER_NOT_CONFIRMED", "The Answer button disappeared, but the extension could not read MightyCall WebPhone status. Nothing is marked connected.");
+        }
+        if (!["call_started", "busy"].includes(phone.phoneStatus)) {
+          return no("ANSWER_NOT_CONFIRMED", "The Answer button disappeared, but WebPhone is not in an active call state (status: " + phone.phoneStatus + ").");
+        }
+        return { ok: true, code: "CONFIRMED", message: label + " done.", webPhone: phone };
+      }
+      return { ok: true, code: "CONFIRMED", message: label + " done." };
+    }
   }
   return no("NOT_CONFIRMED", label + " was clicked but the button is still showing. Check MightyCall.");
 }

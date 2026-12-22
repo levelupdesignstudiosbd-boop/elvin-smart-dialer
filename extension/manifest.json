@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Elvin Smart Dialer Bridge",
-  "version": "2.4.0",
+  "version": "2.4.2",
   "minimum_chrome_version": "119",
   "permissions": [
     "scripting",

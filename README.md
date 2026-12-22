@@ -89,7 +89,7 @@ Deploy. Then lock the API to your site: `supabase secrets set ALLOWED_ORIGINS=ht
 
 ## How the Google Sheet works now
 **Supabase is the live database. The Sheet is a mirror and your lead-intake form.**
-* **Add or edit leads**: add new rows with `Lead ID` empty, or edit existing Sheet rows. Imports run every 15 seconds and the open dashboard queue refreshes every 5 seconds. Sheet edits are accepted only when the database copy has no unsynced app changes.
+* **Add or edit leads**: add new rows with `Lead ID` empty, or edit existing Sheet rows. Imports and the open dashboard queue refresh every 5 seconds. If a Lead ID is cleared, the importer recovers the existing row by its phone and company/contact identity instead of creating a duplicate. Sheet edits are accepted only when the database copy has no unsynced app changes.
 * **Backup**: dashboard edits are written back to each Sheet row every minute, matched by `Lead ID`, so sorting or inserting rows is safe. Columns *you* add to the tab are never touched.
 * **Conflict rule**: unsynced dashboard changes take priority over Sheet edits. Once the dashboard change has been backed up, a later Sheet edit can update the dashboard again.
 * **Disaster recovery**: if the database were ever lost, Import re-creates every row from the Sheet with its original ID, statuses and attempts.
