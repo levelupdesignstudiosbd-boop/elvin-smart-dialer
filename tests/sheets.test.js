@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COLUMNS, ID_HEADER, a1, canonicalHeader, colLetter, leadCells, parseSheetRow, runImport, runPush, runs } from '../supabase/functions/_shared/sheets.js';
+import { COLUMNS, ID_HEADER, a1, canonicalHeader, colLetter, leadCells, parseSheetRow, phoneColorRuns, runImport, runPush, runs } from '../supabase/functions/_shared/sheets.js';
 
 // ---- in-memory stand-ins for Google Sheets and the database
 const colIndex = (L) => [...L].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
 function fakeGoogle(tabs) {
-  const calls = { writes: 0, appends: 0 };
+  const calls = { writes: 0, appends: 0, formats: [] };
   return {
     tabs: tabs, calls,
     async tabs_() {},
@@ -20,7 +20,12 @@ function fakeGoogle(tabs) {
         calls.writes++;
       }
     },
-    async append(tab, rows) { (tabs[tab] ||= []).push(...rows); calls.appends++; },
+    async append(tab, rows) {
+      const startRow = (tabs[tab] || []).length + 1;
+      (tabs[tab] ||= []).push(...rows); calls.appends++;
+      return rows.length ? `'${tab}'!A${startRow}:A${startRow + rows.length - 1}` : null;
+    },
+    async formatPhoneColors(tab, cells) { calls.formats.push({ tab, cells }); },
     async addTab(t) { tabs[t] = []; },
   };
 }
@@ -103,6 +108,19 @@ test('parseSheetRow converts types and tolerates junk', () => {
 test('leadCells only touches columns we own', () => {
   const cells = leadCells(['Note', 'My Own Column', 'Lead Status'], { note: 'n', lead_status: 's' });
   assert.deepEqual([...cells].sort((a, b) => a[0] - b[0]), [[0, 'n'], [2, 's']]);
+});
+
+test('phoneColorRuns colours every matching number separately inside a Sheet cell', () => {
+  const runs = phoneColorRuns('202-555-0102, 202-555-0103', {
+    '+12025550102': 'green',
+    '+12025550103': 'blue',
+  });
+  assert.deepEqual(runs, [
+    { startIndex: 0, format: { foregroundColor: { red: 22 / 255, green: 163 / 255, blue: 74 / 255 } } },
+    { startIndex: 12, format: {} },
+    { startIndex: 14, format: { foregroundColor: { red: 37 / 255, green: 99 / 255, blue: 235 / 255 } } },
+  ]);
+  assert.deepEqual(phoneColorRuns('202-555-0102', {}), [], 'clearing a colour removes rich-text runs');
 });
 
 // ---- import
@@ -222,6 +240,31 @@ test('push: finds rows by Lead ID even after the team re-sorts the sheet, and ke
   assert.equal(sheetRow[HEADERS.indexOf('Attempts')], 3);
   assert.equal(sheetRow[W + 1], 'keep me', 'columns the team added are not overwritten');
   assert.equal((await db.dirtyLeads(10)).length, 0, 'marked synced afterwards');
+});
+
+test('push: writes individual number colours to Google Sheets rich text', async () => {
+  const tabs = workbook(); const google = asGoogle(tabs); const db = fakeDb();
+  await runImport({ db, google, tabs: ['Arslan'] });
+  const acme = db.leads[0];
+  Object.assign(acme, {
+    phone_colors: {
+      '+12025550101': 'red',
+      '+12025550102': 'green',
+      '+12025550103': 'blue',
+    },
+    updated_at: '2999-01-01T00:00:00.000Z',
+  });
+
+  const out = await runPush({ db, google });
+  assert.equal(out.updated, 1);
+  const formatted = google.calls.formats.find((item) => item.tab === 'Arslan');
+  assert.ok(formatted, 'phone-number rich text formatting is sent to the Sheet adapter');
+  const company = formatted.cells.find((cell) => cell.column === HEADERS.indexOf('Company Number'));
+  const owner = formatted.cells.find((cell) => cell.column === HEADERS.indexOf('Owner Number'));
+  assert.equal(company.textFormatRuns[0].format.foregroundColor.red, 220 / 255);
+  assert.equal(owner.textFormatRuns[0].format.foregroundColor.green, 163 / 255);
+  assert.equal(owner.textFormatRuns[2].format.foregroundColor.blue, 235 / 255);
+  assert.equal((await db.dirtyLeads(10)).length, 0);
 });
 
 test('push: appends leads that are not in the sheet; rejects a tab without Lead IDs', async () => {

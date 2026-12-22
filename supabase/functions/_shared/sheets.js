@@ -21,6 +21,56 @@ export const EVENTS_TAB = 'CallEvents';
 const EVENT_HEADERS = ['Received At', 'Event ID', 'Call ID', 'Event Timestamp', 'Event Type', 'From', 'To', 'Extension',
   'Call Duration', 'System Disposition', 'Agent Disposition'];
 
+
+const PHONE_COLOR_RGB = {
+  orange: { red: 245 / 255, green: 158 / 255, blue: 11 / 255 },
+  green: { red: 22 / 255, green: 163 / 255, blue: 74 / 255 },
+  red: { red: 220 / 255, green: 38 / 255, blue: 38 / 255 },
+  blue: { red: 37 / 255, green: 99 / 255, blue: 235 / 255 },
+};
+
+function phoneDigits(value) { return String(value ?? '').replace(/\D/g, ''); }
+function phoneColorLookupKeys(value) {
+  const digits = phoneDigits(value);
+  if (!digits) return [];
+  const keys = [digits];
+  if (digits.length === 10) keys.push(`1${digits}`);
+  if (digits.length === 11 && digits.startsWith('1')) keys.push(digits.slice(1));
+  return keys;
+}
+
+/** Rich-text runs colour each phone separately, including multiple owner numbers in one Sheet cell. */
+export function phoneColorRuns(value, phoneColors = {}) {
+  const text = String(value ?? '');
+  if (!text) return [];
+  const colours = new Map();
+  for (const [number, colour] of Object.entries(phoneColors || {})) {
+    if (PHONE_COLOR_RGB[colour]) {
+      for (const key of phoneColorLookupKeys(number)) colours.set(key, colour);
+    }
+  }
+
+  const runs = [];
+  const parts = text.split(/([,;|\/\n]+)/);
+  let offset = 0;
+  for (const part of parts) {
+    if (!/^[,;|\/\n]+$/.test(part)) {
+      const leading = part.match(/^\s*/)?.[0].length || 0;
+      const phone = part.trim();
+      const colour = phoneColorLookupKeys(phone).map((key) => colours.get(key)).find(Boolean);
+      if (phone && colour) {
+        const startIndex = offset + leading;
+        const endIndex = startIndex + phone.length;
+        runs.push({ startIndex, format: { foregroundColor: PHONE_COLOR_RGB[colour] } });
+        // Restore the cell's normal text style after this phone number.
+        if (endIndex < text.length) runs.push({ startIndex: endIndex, format: {} });
+      }
+    }
+    offset += part.length;
+  }
+  return runs.sort((a, b) => a.startIndex - b.startIndex);
+}
+
 const ALIASES = {
   'phone number': 'Company Number', phone: 'Company Number', 'contact name': 'Name', status: 'Lead Status',
   notes: 'Note', city: 'Location', 'web site': 'Website', linkedin: 'LinkedIn URL', 'person on call': 'Person On call',
@@ -171,6 +221,7 @@ async function signJwt(sa) {
 
 export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
   let cached = null;
+  let sheetIds = new Map();
   const sheetId = () => {
     const id = getEnv('GOOGLE_SHEET_ID');
     if (!id) throw new Error('GOOGLE_SHEET_ID is not set in the edge function secrets.');
@@ -201,8 +252,10 @@ export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
   const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
   return {
     async tabs() {
-      const m = await api('?fields=properties.title,sheets.properties.title');
-      return { title: m.properties?.title || '', tabs: (m.sheets || []).map((s) => s.properties.title) };
+      const m = await api('?fields=properties.title,sheets.properties.sheetId,sheets.properties.title');
+      const sheets = (m.sheets || []).map((s) => ({ title: s.properties.title, sheetId: s.properties.sheetId }));
+      sheetIds = new Map(sheets.map((s) => [s.title, s.sheetId]));
+      return { title: m.properties?.title || '', tabs: sheets.map((s) => s.title), sheets };
     },
     async read(tab) {
       const r = await api(`/values/${encodeURIComponent(a1(tab, 'A1:ZZ'))}?valueRenderOption=FORMATTED_VALUE`);
@@ -212,7 +265,23 @@ export function createGoogleSheets({ getEnv, fetchFn = fetch }) {
       for (let i = 0; i < data.length; i += 300) await post('/values:batchUpdate', { valueInputOption: 'RAW', data: data.slice(i, i + 300) });
     },
     async append(tab, rows) {
-      if (rows.length) await post(`/values/${encodeURIComponent(a1(tab, 'A1'))}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { values: rows });
+      if (!rows.length) return null;
+      const result = await post(`/values/${encodeURIComponent(a1(tab, 'A1'))}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { values: rows });
+      return result.updates?.updatedRange || null;
+    },
+    async formatPhoneColors(tab, cells) {
+      const id = sheetIds.get(tab);
+      if (!Number.isInteger(id)) throw new Error(`Could not find the Google Sheets tab ID for "${tab}".`);
+      const requests = cells.map(({ row, column, textFormatRuns }) => ({
+        updateCells: {
+          range: { sheetId: id, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: column, endColumnIndex: column + 1 },
+          rows: [{ values: [{ textFormatRuns }] }],
+          fields: 'textFormatRuns',
+        },
+      }));
+      for (let i = 0; i < requests.length; i += 300) {
+        await post(':batchUpdate', { requests: requests.slice(i, i + 300) });
+      }
     },
     addTab: (title) => post(':batchUpdate', { requests: [{ addSheet: { properties: { title } } }] }),
   };
@@ -347,12 +416,22 @@ export async function runPush({ db, google, maxRounds = 5 }) {
       const idCol = headers.indexOf(ID_HEADER);
       if (idCol < 0) { out.errors[tab] = 'No "Lead ID" column yet. Run Import first; it stamps every row.'; continue; }
       const rowOf = new Map(values.slice(1).map((r, i) => [String(r[idCol] ?? '').trim(), i + 2]));
-      const updates = []; const appends = [];
+      const updates = []; const appends = []; const appendLeads = []; const formatCells = [];
+      const addPhoneFormatting = (lead, rowNumber) => {
+        for (const [header, column] of [['Company Number', 'company_number'], ['Owner Number', 'owner_number']]) {
+          const col = headers.indexOf(header);
+          const value = String(lead[column] ?? '');
+          if (col < 0 || !value) continue;
+          // An empty run list deliberately clears an old colour when the user selects Clear.
+          formatCells.push({ row: rowNumber, column: col, textFormatRuns: phoneColorRuns(value, lead.phone_colors) });
+        }
+      };
       for (const lead of leads) {
         const row = rowOf.get(lead.id);
         const cells = leadCells(headers, lead);
         if (!row) {
           appends.push(headers.map((_, i) => (i === idCol ? lead.id : cells.has(i) ? cells.get(i) : '')));
+          appendLeads.push(lead);
         } else {
           for (const [from, to] of runs(cells.keys())) {
             updates.push({
@@ -360,11 +439,18 @@ export async function runPush({ db, google, maxRounds = 5 }) {
               values: [Array.from({ length: to - from + 1 }, (_, k) => cells.get(from + k))],
             });
           }
+          addPhoneFormatting(lead, row);
         }
         pushed.push(lead);
       }
       await google.writeCells(updates);
-      await google.append(tab, appends);
+      const appendRange = await google.append(tab, appends);
+      const appendStart = appendRange ? Number(/![A-Z]+(\d+)/i.exec(appendRange)?.[1]) : NaN;
+      const firstAppendRow = Number.isFinite(appendStart) ? appendStart : values.length + 1;
+      appendLeads.forEach((lead, index) => addPhoneFormatting(lead, firstAppendRow + index));
+      if (formatCells.length && typeof google.formatPhoneColors === 'function') {
+        await google.formatPhoneColors(tab, formatCells);
+      }
       out.updated += leads.length - appends.length; out.appended += appends.length;
     }
     if (!pushed.length) break; // nothing could be pushed (e.g. only missing tabs): stop instead of looping on the same rows
