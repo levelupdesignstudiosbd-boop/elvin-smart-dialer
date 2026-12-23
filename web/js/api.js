@@ -33,7 +33,8 @@
     smartDialerGetCallerIds: 'getCallerIds', smartDialerSetCallerId: 'setCallerId', smartDialerStartCall: 'startCall',
     smartDialerPollCallHistory: 'pollCallHistory', smartDialerEndCall: 'endCall', smartDialerCreateDeepgramToken: 'createDeepgramToken',
     smartDialerGenerateCallDescription: 'generateCallDescription',
-    smartDialerImportMyLeads: 'importMyLeads', adminNumbers: 'adminNumbers', adminSync: 'adminSync', adminDiagnostics: 'adminDiagnostics',
+    smartDialerImportMyLeads: 'importMyLeads', smartDialerPushMyChanges: 'pushMyChanges',
+    adminNumbers: 'adminNumbers', adminSync: 'adminSync', adminDiagnostics: 'adminDiagnostics',
   };
   const RETRY_SAFE = new Set(['dialer_get_state', 'dialer_get_lead', 'dialer_admin_overview']); // reads only
 

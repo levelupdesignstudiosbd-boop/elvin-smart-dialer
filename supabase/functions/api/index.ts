@@ -214,6 +214,21 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
     };
   },
 
+  // Push the latest database changes to the existing Google Sheet after a dashboard save.
+  // The caller must be a signed-in, enabled profile; no client-supplied Sheet ID or tab is accepted.
+  async pushMyChanges(c) {
+    const tabs = await activeTabs();
+    if (!tabs.includes(c.user.sheet_name)) throw new Error('Your assigned Google Sheets tab is not active.');
+    try {
+      return { success: true, summary: await doPush() };
+    } catch (error) {
+      if (String((error as Error).message || '').includes('A sync is already running')) {
+        return { success: true, busy: true, summary: { updated: 0, appended: 0, callEvents: 0, errors: {} } };
+      }
+      throw error;
+    }
+  },
+
   // ---- supervisor
   async adminNumbers(c) {
     requireSupervisor(c);

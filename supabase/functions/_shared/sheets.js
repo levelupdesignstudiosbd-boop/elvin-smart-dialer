@@ -72,8 +72,13 @@ export function phoneColorRuns(value, phoneColors = {}) {
 }
 
 const ALIASES = {
-  'phone number': 'Company Number', phone: 'Company Number', 'contact name': 'Name', status: 'Lead Status',
-  notes: 'Note', city: 'Location', 'web site': 'Website', linkedin: 'LinkedIn URL', 'person on call': 'Person On call',
+  'phone number': 'Company Number', phone: 'Company Number', 'company phone': 'Company Number',
+  'company phone number': 'Company Number', 'company number(s)': 'Company Number',
+  'owner number(s)': 'Owner Number', 'owner numbers': 'Owner Number',
+  'owner phone': 'Owner Number', 'owner phone number': 'Owner Number', 'owner phone numbers': 'Owner Number',
+  'contact name': 'Name', 'contact email': 'Email', 'email address': 'Email',
+  'website url': 'Website', status: 'Lead Status', notes: 'Note', city: 'Location',
+  'web site': 'Website', linkedin: 'LinkedIn URL', 'person on call': 'Person On call',
 };
 const norm = (h) => String(h ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 const BY_NORM = new Map([...COLUMNS.map((c) => c[0]), ID_HEADER].map((h) => [norm(h), h]));

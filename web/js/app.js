@@ -146,7 +146,7 @@ document.querySelectorAll("[data-lead-phone]").forEach(button => {
 const optionIsValid = Array.isArray(state.lead && state.lead.phoneOptions) &&
 state.lead.phoneOptions.some(item => String(item.number || "").trim() === button.dataset.leadPhone && item.normalized);
 button.disabled = !optionIsValid || state.busy || state.callStarted ||
-Boolean(state.pendingDisposition) || state.aiSummaryPendingSave;
+state.aiSummaryPendingSave;
 button.classList.toggle("selected", button.dataset.leadPhone === state.selectedLeadPhone);
 });
 const answer = $("answerBtn");
@@ -357,19 +357,24 @@ $("saveLeadChangesBtn").addEventListener("click", saveCurrentLeadChanges);
 updateButtons();
 }
 function selectLeadPhone(phone) {
-if (!state.lead || state.busy || state.callStarted || state.pendingDisposition ||
+if (!state.lead || state.busy || state.callStarted ||
 state.aiSummaryPendingSave || state.transcriptStopping) return;
 // A picker belongs to one number only. Close it before changing the active dial target.
 closePhoneColorPopover();
 const selected = String(phone || '').trim();
 const options = Array.isArray(state.lead.phoneOptions) ? state.lead.phoneOptions : [];
 if (!options.some(item => String(item.number || '').trim() === selected && item.normalized)) return;
+const cancelledPendingOutcome = Boolean(state.pendingDisposition);
+if (cancelledPendingOutcome) state.pendingDisposition = "";
 state.selectedLeadPhone = selected;
 document.querySelectorAll('[data-lead-phone]').forEach(button => {
 button.classList.toggle('selected', button.dataset.leadPhone === selected);
 });
 const status = $('leadPhoneStatus');
 if (status) status.textContent = 'Selected: ' + selected + ' · Dial will call this line only.';
+if (cancelledPendingOutcome) {
+setLeadCallMessage("Previous outcome selection cleared. Dial this number or choose an outcome after the call.");
+}
 updateCallRouteStatus();
 updateButtons();
 }
@@ -483,6 +488,37 @@ updateButtons();
 const status = $('leadCallMessage');
 if (status) status.textContent = disposition + ' selected. Press Save & Next to save all changes and load the next lead.';
 }
+let sheetPushPromise = null;
+let sheetPushRequested = false;
+function pushSavedChangesToSheet(rowNumber) {
+sheetPushRequested = true;
+if (!sheetPushPromise) {
+sheetPushPromise = (async () => {
+  let result = null;
+  do {
+    sheetPushRequested = false;
+    result = await serverCall("smartDialerPushMyChanges");
+  } while (sheetPushRequested && !(result && result.busy));
+  const errors = result && result.summary && result.summary.errors ? result.summary.errors : {};
+  const synced = result && result.success && !result.busy && !Object.keys(errors).length;
+  if (state.lead && Number(state.lead.rowNumber) === Number(rowNumber) && $("contactEditStatus")) {
+    $("contactEditStatus").textContent = synced ? "Saved to Google Sheet." : "Saved · Sheet sync queued.";
+  }
+  return result;
+})().catch(err => {
+  console.warn("Immediate Google Sheets sync failed:", err.message || err);
+  if (state.lead && Number(state.lead.rowNumber) === Number(rowNumber) && $("contactEditStatus")) {
+    $("contactEditStatus").textContent = "Saved · Sheet sync pending.";
+  }
+  return { success: false, error: err.message || String(err) };
+}).finally(() => {
+  sheetPushPromise = null;
+  if (sheetPushRequested) void pushSavedChangesToSheet(rowNumber);
+});
+}
+return sheetPushPromise;
+}
+
 async function saveLeadContactEdits(rowNumber) {
 const email = String($('leadEmailInput') ? $('leadEmailInput').value : (state.lead && state.lead.email) || '').trim();
 const personOnCall = String($('personOnCallInput') ? $('personOnCallInput').value : (state.lead && state.lead.personOnCall) || '').trim();
@@ -494,7 +530,8 @@ state.lead.email = email;
 state.lead.personOnCall = personOnCall;
 state.lead.phoneNumberColors = Object.assign({}, state.phoneNumberColors);
 }
-if ($('contactEditStatus')) $('contactEditStatus').textContent = 'Saved · Sheet sync queued.';
+if ($('contactEditStatus')) $('contactEditStatus').textContent = 'Saved · syncing Google Sheet…';
+void pushSavedChangesToSheet(rowNumber);
 updateButtons();
 return result;
 }
@@ -503,7 +540,7 @@ if (!state.lead || state.busy || state.callStarted || !state.contactDirty) retur
 setBusy(true);
 try {
 await saveLeadContactEdits(state.lead.rowNumber);
-toast('Lead details and phone colours saved. Sheet sync queued.');
+toast('Lead details and phone colours saved. Google Sheets sync started.');
 } catch (err) {
 if ($('contactEditStatus')) $('contactEditStatus').textContent = 'Save failed: ' + (err.message || 'Unknown error');
 toast(err.message || 'Could not save lead changes.');
@@ -896,6 +933,7 @@ if (!state.lead) return;
 clearTimeout(state.noteTimer);
 try {
 await serverCall("smartDialerSaveNotes", state.lead.rowNumber, $("notes").value);
+void pushSavedChangesToSheet(state.lead.rowNumber);
 state.aiSummaryPendingSave = false;
 state.notesDirty = false;
 $("noteStatus").textContent = "Saved";
@@ -954,6 +992,7 @@ transcriptToSave || null,
 state.queueMode,
 excludedForPass
 );
+void pushSavedChangesToSheet(oldLead.rowNumber);
 state.contactDirty = false;
 state.notesDirty = false;
 if (state.lead && Number(state.lead.rowNumber) === Number(oldLead.rowNumber)) {
@@ -1011,6 +1050,7 @@ state.queueMode,
 excludedForPass
 );
 state.skippedRows = [];
+if (result.contactSaved || result.noteSaved) void pushSavedChangesToSheet(oldLead.rowNumber);
 if (result.contactSaved) state.contactDirty = false;
 if (result.noteSaved) {
 state.notesDirty = false;
@@ -1183,6 +1223,7 @@ state.callEnded = true;
 state.agentAccepted = false;
 stopPolling();
 const terminalStatus = String(callStatus || "").trim();
+void pushSavedChangesToSheet(state.lead.rowNumber);
 const missed = ["missed", "no answer", "failed", "canceled", "cancelled", "dropped", "rejected"].includes(terminalStatus.toLowerCase());
 setCallPill(missed ? "Call missed" : "Call ended", missed ? "warn" : "ok");
 setLeadCallMessage(missed
@@ -1362,6 +1403,7 @@ state.phoneNumberColors || {},
 state.queueMode,
 Array.from(new Set((state.skippedRows || []).map(Number).concat([Number(oldLead.rowNumber)])))
 );
+void pushSavedChangesToSheet(oldLead.rowNumber);
 state.aiSummaryPendingSave = false;
 state.captureLeadAudio = false;
 state.skippedRows = [];

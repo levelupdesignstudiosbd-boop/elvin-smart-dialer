@@ -70,6 +70,8 @@ function installFakes() {
   }) };
 
   // The edge function: caller-ID filtering + call placement are emulated; DB steps use the real RPCs.
+  const callDestinations = [];
+  w.__testCallDestinations = callDestinations;
   w.fetch = async (_url, init) => {
     const { action, args } = JSON.parse(init.body);
     const done = (data) => ({ ok: true, status: 200, json: async () => ({ ok: true, data }) });
@@ -86,12 +88,14 @@ function installFakes() {
     }
     if (action === 'startCall') {
       const [row, from, dest, mode] = args;
+      callDestinations.push(dest);
       const claim = await runRpc(session, 'dialer_claim_call', { p_seq: row, p_destination: dest, p_mode: mode });
       if (claim.error) return fail(claim.error.message);
       const mark = await runRpc(session, 'dialer_mark_call_started', { p_seq: row, p_from: from, p_call_id: 'call-ui' });
       return mark.error ? fail(mark.error.message) : done({ success: true, message: 'MightyCall accepted the outbound call request.' });
     }
     if (action === 'pollCallHistory') return done({ success: true, callEnded: false });
+    if (action === 'pushMyChanges') return done({ success: true, summary: { updated: 1, appended: 0, callEvents: 0, errors: {} } });
     if (action === 'importMyLeads') { // the real import is unit-tested in sheets.test.js; here it just adds a lead to the agent's own tab
       await sql("insert into public.leads (sheet_name, company_name, company_number) values ($1, 'Delta Electric', '202-555-0107')", [me.sheet_name]);
       return done({ success: true, imported: 1, rowsRead: 4 });
@@ -137,7 +141,7 @@ before(async () => {
     ('${ID.arslan}', 'arslan', 'Arslan Ashraf', 'agent', 'Dialing Agent', 'Arslan', false)`);
   await sql(`insert into public.caller_assignments (user_id, phone) values ('${ID.arslan}', '+13055550000'), ('${ID.arslan}', '+13055550001')`);
   await sql(`insert into public.leads (sheet_name, company_name, company_number, owner_number, contact_name) values
-    ('Arslan', 'Acme Plumbing', '202-555-0101', '', 'Pat Lee'),
+    ('Arslan', 'Acme Plumbing', '202-555-0101', '202-555-0106', 'Pat Lee'),
     ('Arslan', 'Beta Roofing', '', '202-555-0102, 202-555-0103', ''),
     ('Arslan', 'Gamma Dental', '202-555-0104', '', '')`);
   await boot();
@@ -186,11 +190,26 @@ test('agent: dial, pick Voicemail, Save & Next, then Undo restores the lead', op
   assert.deepEqual(started, { lead_status: 'Call Initiated', attempts: 1, call_id: 'call-ui' });
   assert.equal(((await sql('select selected_caller_id from public.profiles where id = $1', [ID.arslan]))[0]).selected_caller_id, '+13055550000');
 
-  await waitFor(() => !$('voicemailBtn').disabled, 'outcome buttons enabled');
+  await waitFor(() => !$('hangBtn').disabled, 'Hang Up enabled');
+  $('hangBtn').click();
+  await waitFor(() => /Call ended/.test($('callPill').textContent), 'first call ended');
   $('leadEmailInput').value = 'pat@acme.test'; $('leadEmailInput').dispatchEvent(new w.Event('input'));
   $('voicemailBtn').click();
   await waitFor(() => !$('saveAndNextBtn').hidden && !$('saveAndNextBtn').disabled, 'Save & Next available');
   assert.match($('saveAndNextBtn').textContent, /Save & Next · Voicemail/);
+  const phoneChoices = [...$('leadContent').querySelectorAll('[data-lead-phone]')];
+  assert.equal(phoneChoices.length, 2);
+  assert.equal(phoneChoices[1].disabled, false, 'another phone remains selectable after an outcome is chosen');
+  phoneChoices[1].click();
+  await waitFor(() => !$('dialBtn').disabled && $('saveAndNextBtn').hidden, 'choosing another number cancels the pending outcome and re-enables Dial');
+  assert.match($('callRouteStatus').textContent, /202-555-0106/);
+  $('dialBtn').click();
+  await waitFor(() => w.__testCallDestinations.length === 2, 'second number dial request');
+  assert.equal(w.__testCallDestinations[1], '202-555-0106');
+  $('hangBtn').click();
+  await waitFor(() => /Call ended/.test($('callPill').textContent), 'second call ended');
+  $('voicemailBtn').click();
+  await waitFor(() => !$('saveAndNextBtn').hidden && !$('saveAndNextBtn').disabled, 'second outcome ready');
   $('saveAndNextBtn').click();
   await waitFor(() => $('leadContent').textContent.includes('Beta Roofing'), 'next lead shown');
   const [saved] = await sql("select lead_status, email, last_call_result from public.leads where company_name = 'Acme Plumbing'");
@@ -214,7 +233,7 @@ test('agent: Next skips without changing anything; Voicemail queue is separate a
   assert.deepEqual(ownerLines.map(button => button.dataset.leadPhone), ['202-555-0102', '202-555-0103']);
   assert.match(ownerLines[0].textContent, /Line 1 · Owner Number 1/);
   assert.match(ownerLines[1].textContent, /Line 2 · Owner Number 2/);
-  assert.deepEqual((await sql("select lead_status, attempts, email from public.leads where company_name = 'Acme Plumbing'"))[0], { lead_status: '', attempts: 1, email: 'sales/lead' });
+  assert.deepEqual((await sql("select lead_status, attempts, email from public.leads where company_name = 'Acme Plumbing'"))[0], { lead_status: '', attempts: 2, email: 'sales/lead' });
   assert.match($('leadContent').textContent, /202-555-0102/); // owner-only lead offers its owner numbers
 
   await waitFor(() => !$('voicemailDialingModeBtn').disabled, 'queue switch enabled');

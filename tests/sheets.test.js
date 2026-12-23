@@ -90,6 +90,10 @@ const workbook = () => ({
 // ---- pure helpers
 test('headers: aliases and case/space tolerance', () => {
   assert.equal(canonicalHeader('Phone Number'), 'Company Number');
+  assert.equal(canonicalHeader('Owner Number(s)'), 'Owner Number');
+  assert.equal(canonicalHeader('Owner Phone Number'), 'Owner Number');
+  assert.equal(canonicalHeader('Company Phone Number'), 'Company Number');
+  assert.equal(canonicalHeader('Email Address'), 'Email');
   assert.equal(canonicalHeader('  contact   NAME '), 'Name');
   assert.equal(canonicalHeader('lead id'), ID_HEADER);
   assert.equal(canonicalHeader('Job Title'), 'Job Title');
