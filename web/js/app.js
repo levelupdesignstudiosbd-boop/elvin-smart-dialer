@@ -681,7 +681,7 @@ state.extensionVersion = response && response.extensionVersion
 ? String(response.extensionVersion)
 : "";
 state.mightyCallTabFound = Boolean(response && response.mightyCallTabFound);
-state.extReady = Boolean(response && response.ok && response.paired && state.mightyCallTabFound && response.webPhoneReady === true);
+state.extReady = Boolean(response && response.ok && response.paired && state.mightyCallTabFound && response.webPhoneReady !== false);
 if (!state.extensionDetected) {
 pill.textContent = "Extension response invalid";
 pill.title = (response && response.error) || "The extension replied without bridge confirmation.";
