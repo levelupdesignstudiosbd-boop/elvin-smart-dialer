@@ -207,7 +207,7 @@ test('agent: dial, pick Voicemail, Save & Next, then Undo restores the lead', op
   assert.equal(phoneChoices[1].disabled, false, 'another phone remains selectable after an outcome is chosen');
   phoneChoices[1].click();
   await waitFor(() => !$('dialBtn').disabled && $('saveAndNextBtn').hidden, 'choosing another number cancels the pending outcome and re-enables Dial');
-  assert.match($('callRouteStatus').textContent, /202-555-0106/);
+  assert.match($('callRouteStatus').textContent, /\+12025550106/);
   $('dialBtn').click();
   await waitFor(() => w.__testCallDestinations.length === 2, 'second number dial request');
   assert.equal(w.__testCallDestinations[1], '202-555-0106');
