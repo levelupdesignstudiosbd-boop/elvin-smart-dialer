@@ -94,6 +94,10 @@ function installFakes() {
       const mark = await runRpc(session, 'dialer_mark_call_started', { p_seq: row, p_from: from, p_call_id: 'call-ui' });
       return mark.error ? fail(mark.error.message) : done({ success: true, message: 'MightyCall accepted the outbound call request.' });
     }
+    if (action === 'endCall') {
+      const ended = await runRpc(session, 'dialer_end_call', { p_seq: args[0] });
+      return ended.error ? fail(ended.error.message) : done({ success: true, lead: ended.data, callEnded: true, message: 'Call ended.' });
+    }
     if (action === 'pollCallHistory') return done({ success: true, callEnded: false });
     if (action === 'pushMyChanges') return done({ success: true, summary: { updated: 1, appended: 0, callEvents: 0, errors: {} } });
     if (action === 'importMyLeads') { // the real import is unit-tested in sheets.test.js; here it just adds a lead to the agent's own tab
@@ -131,6 +135,7 @@ before(async () => {
   await admin.query(`drop database if exists ${DB} with (force)`); await admin.query(`create database ${DB}`);
   const psql = (f) => execFileSync('psql', ['-q', '-v', 'ON_ERROR_STOP=1', '-d', DB, '-f', f], { stdio: ['ignore', 'ignore', 'inherit'] });
   psql(ROOT + 'tests/sql/00_supabase_stub.sql'); psql(ROOT + 'supabase/migrations/20261219000000_init.sql');
+  psql(ROOT + 'supabase/migrations/20261221202203_allow_same_lead_calls_and_import_sheet_edits.sql');
   psql(ROOT + 'supabase/migrations/20261222144900_require_explicit_dial_destination.sql');
   db = new pg.Pool({ database: DB });
   db.on('error', () => {}); // an idle connection dropped during teardown is not a test failure
@@ -202,10 +207,11 @@ test('agent: dial, pick Voicemail, Save & Next, then Undo restores the lead', op
   assert.equal(phoneChoices[1].disabled, false, 'another phone remains selectable after an outcome is chosen');
   phoneChoices[1].click();
   await waitFor(() => !$('dialBtn').disabled && $('saveAndNextBtn').hidden, 'choosing another number cancels the pending outcome and re-enables Dial');
-  assert.match($('callRouteStatus').textContent, /202-555-0106/);
+  assert.match($('callRouteStatus').textContent, /\+12025550106/);
   $('dialBtn').click();
   await waitFor(() => w.__testCallDestinations.length === 2, 'second number dial request');
   assert.equal(w.__testCallDestinations[1], '202-555-0106');
+  await waitFor(() => !$('hangBtn').disabled, 'second Hang Up enabled');
   $('hangBtn').click();
   await waitFor(() => /Call ended/.test($('callPill').textContent), 'second call ended');
   $('voicemailBtn').click();

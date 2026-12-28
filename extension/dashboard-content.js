@@ -4,7 +4,7 @@
   try { host = new URL(window.origin).hostname; } catch { return; }
   // Dashboard hosts: the Netlify deployment, or (legacy) the Apps Script sandbox.
   // Custom domain? Add it here, in service-worker.js (dashboardKey) and in manifest.json (matches + host_permissions).
-  const isDashboardHost = /(^|\.)netlify\.app$/.test(host) || /(^|[-.])script\.googleusercontent\.com$/.test(host);
+  const isDashboardHost = window.location.origin === "http://localhost:4173" || /(^|\.)netlify\.app$/.test(host) || /(^|[-.])script\.googleusercontent\.com$/.test(host);
   if (!isDashboardHost || window.__elvinBridge) return;
   window.__elvinBridge = true;
 

@@ -319,6 +319,26 @@ begin
 end $t$;
 
 
+
+-- ---- I2: immediate agent push RPC is service-role-only and scoped to one tab.
+do $t$
+declare n integer;
+begin
+  perform t_as('00000000-0000-0000-0000-0000000000b1');
+  perform t_fails('agents cannot call scoped dirty-lead RPC',
+    'select * from public.sync_dirty_leads_for_tab(''Arslan'', 100)', 'permission denied');
+  perform t_su();
+
+  select count(*) into n
+    from public.sync_dirty_leads_for_tab('Arslan', 100)
+   where sheet_name <> 'Arslan';
+  perform t_eq('scoped dirty-lead RPC never returns another tab', n, 0);
+  select count(*) into n
+    from public.sync_dirty_leads_for_tab('Arslan', 100)
+   where sheet_name = 'Ali Zain';
+  perform t_eq('scoped dirty-lead RPC excludes Ali Zain rows', n, 0);
+end $t$;
+
 -- ---- J: Sheet reconciliation archives stale rows without deleting history.
 do $t$
 declare

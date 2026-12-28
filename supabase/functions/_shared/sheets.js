@@ -405,11 +405,15 @@ export async function runImport({ db, google, tabs }) {
   }
   return summary;
 }
-export async function runPush({ db, google, maxRounds = 5 }) {
+export async function runPush({ db, google, maxRounds = 5, sheetName = null, includeEvents = true }) {
+  if (sheetName !== null && !String(sheetName).trim()) throw new Error('A Sheet tab scope is required.');
   const out = { updated: 0, appended: 0, callEvents: 0, errors: {} };
   const existing = new Set((await google.tabs()).tabs);
   for (let round = 0; round < maxRounds; round++) {
-    const dirty = await db.dirtyLeads(500);
+    const dirty = await db.dirtyLeads(500, sheetName);
+    if (sheetName !== null && dirty.some((lead) => lead.sheet_name !== sheetName)) {
+      throw new Error('Scoped Sheet push returned a lead from another tab.');
+    }
     if (!dirty.length) break;
     const pushed = [];
     const byTab = new Map();
@@ -461,7 +465,7 @@ export async function runPush({ db, google, maxRounds = 5 }) {
     if (!pushed.length) break; // nothing could be pushed (e.g. only missing tabs): stop instead of looping on the same rows
     await db.markSynced(pushed);
   }
-  const events = await db.unsyncedEvents(500);
+  const events = includeEvents ? await db.unsyncedEvents(500) : [];
   if (events.length) {
     if (!existing.has(EVENTS_TAB)) { await google.addTab(EVENTS_TAB); await google.append(EVENTS_TAB, [EVENT_HEADERS]); }
     await google.append(EVENTS_TAB, events.map((e) => [e.received_at, e.event_id, e.call_id, e.event_ts, e.event_type, e.from_number,
@@ -495,7 +499,13 @@ export function supabaseSyncDb(svc) {
       fail(error);
       return data || {};
     },
-    async dirtyLeads(limit) { const { data, error } = await svc.rpc('sync_dirty_leads', { p_limit: limit }); fail(error); return data; },
+    async dirtyLeads(limit, sheetName = null) {
+      const scoped = sheetName !== null;
+      const { data, error } = scoped
+        ? await svc.rpc('sync_dirty_leads_for_tab', { p_sheet_name: sheetName, p_limit: limit })
+        : await svc.rpc('sync_dirty_leads', { p_limit: limit });
+      fail(error); return data;
+    },
     async markSynced(leads) {
       fail((await svc.rpc('sync_mark_synced', { p_ids: leads.map((l) => l.id), p_stamps: leads.map((l) => l.updated_at) })).error);
     },

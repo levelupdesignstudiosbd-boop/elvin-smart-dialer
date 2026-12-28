@@ -10,6 +10,7 @@ const NETLIFY_HOST = /(^|\.)netlify\.app$/;
 const deploymentId = url => {
   try {
     const u = new URL(url || "");
+    if (u.origin === "http://localhost:4173") return u.origin;
     if (u.protocol === "https:" && NETLIFY_HOST.test(u.hostname)) return u.origin;
   } catch { return null; }
   return /^https:\/\/script\.google\.com\/.*\/s\/([\w-]+)\/(?:exec|dev)/.exec(url || "")?.[1] || null;
