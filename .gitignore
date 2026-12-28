@@ -9,3 +9,4 @@ supabase/.temp/
 .DS_Store
 # generated at deploy time from environment variables
 web/config.js
+.netlify/

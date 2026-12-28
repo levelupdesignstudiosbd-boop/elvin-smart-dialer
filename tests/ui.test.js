@@ -94,6 +94,10 @@ function installFakes() {
       const mark = await runRpc(session, 'dialer_mark_call_started', { p_seq: row, p_from: from, p_call_id: 'call-ui' });
       return mark.error ? fail(mark.error.message) : done({ success: true, message: 'MightyCall accepted the outbound call request.' });
     }
+    if (action === 'endCall') {
+      const ended = await runRpc(session, 'dialer_end_call', { p_seq: args[0] });
+      return ended.error ? fail(ended.error.message) : done({ success: true, lead: ended.data, callEnded: true, message: 'Call ended.' });
+    }
     if (action === 'pollCallHistory') return done({ success: true, callEnded: false });
     if (action === 'pushMyChanges') return done({ success: true, summary: { updated: 1, appended: 0, callEvents: 0, errors: {} } });
     if (action === 'importMyLeads') { // the real import is unit-tested in sheets.test.js; here it just adds a lead to the agent's own tab

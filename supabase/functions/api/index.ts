@@ -37,18 +37,48 @@ const storedCallerId = (c: Ctx) => c.user.selected_caller_id || env('MIGHTYCALL_
 // ---------------------------------------------------------------- sync bookkeeping
 
 async function recordRun(kind: 'import' | 'push', work: () => Promise<unknown>) {
-  const since = new Date(Date.now() - 10 * 60_000).toISOString();
-  const { data: open } = await svc.from('sync_runs').select('id').eq('kind', kind).is('finished_at', null).gt('started_at', since).limit(1);
-  // shortcut: check-then-insert can race if two supervisors click within milliseconds; upgrade to a partial unique index if it ever matters.
-  if (open?.length) throw new Error('A sync is already running. Try again in a minute.');
-  const { data: run, error } = await svc.from('sync_runs').insert({ kind }).select('id').single();
-  if (error) throw new Error(error.message);
+  const staleBefore = new Date(Date.now() - 10 * 60_000).toISOString();
+
+  const { error: staleError } = await svc
+    .from('sync_runs')
+    .update({
+      finished_at: new Date().toISOString(),
+      ok: false,
+      error: 'Expired after the 10-minute sync lock window.',
+    })
+    .eq('kind', kind)
+    .is('finished_at', null)
+    .lt('started_at', staleBefore);
+
+  if (staleError) throw new Error(staleError.message);
+
+  const { data: run, error } = await svc
+    .from('sync_runs')
+    .insert({ kind })
+    .select('id')
+    .single();
+
+  if (error) {
+    if (error.code === '23505') {
+      throw new Error('A sync is already running. Try again in a minute.');
+    }
+    throw new Error(error.message);
+  }
+
   try {
     const summary = await work();
-    await svc.from('sync_runs').update({ finished_at: new Date().toISOString(), ok: true, summary }).eq('id', run.id);
+    await svc.from('sync_runs')
+      .update({ finished_at: new Date().toISOString(), ok: true, summary })
+      .eq('id', run.id);
     return summary;
   } catch (e) {
-    await svc.from('sync_runs').update({ finished_at: new Date().toISOString(), ok: false, error: (e as Error).message }).eq('id', run.id);
+    await svc.from('sync_runs')
+      .update({
+        finished_at: new Date().toISOString(),
+        ok: false,
+        error: (e as Error).message,
+      })
+      .eq('id', run.id);
     throw e;
   }
 }
@@ -220,7 +250,7 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
     const tabs = await activeTabs();
     if (!tabs.includes(c.user.sheet_name)) throw new Error('Your assigned Google Sheets tab is not active.');
     try {
-      return { success: true, summary: await doPush() };
+      return { success: true, summary: await recordRun('push', () => runPush({ db: syncDb, google, sheetName: c.user.sheet_name, includeEvents: false })) };
     } catch (error) {
       if (String((error as Error).message || '').includes('A sync is already running')) {
         return { success: true, busy: true, summary: { updated: 0, appended: 0, callEvents: 0, errors: {} } };

@@ -67,7 +67,7 @@ function fakeDb(leads = [], events = []) {
         activeRows: db.leads.filter((l) => l.sheet_name === tab && !l.archived_at).length,
       };
     },
-    async dirtyLeads(limit) { return db.leads.filter((l) => !l.archived_at && (!l.synced_at || l.updated_at > l.synced_at)).slice(0, limit); },
+    async dirtyLeads(limit, sheetName = null) { return db.leads.filter((l) => !l.archived_at && (sheetName === null || l.sheet_name === sheetName) && (!l.synced_at || l.updated_at > l.synced_at)).slice(0, limit); },
     async markSynced(ls) { for (const l of ls) db.leads.find((x) => x.id === l.id).synced_at = l.updated_at; },
     async unsyncedEvents() { return events.filter((e) => !e.synced_at); },
     async markEventsSynced(ids) { events.forEach((e) => { if (ids.includes(e.id)) e.synced_at = 'x'; }); },
@@ -285,6 +285,34 @@ test('push: appends leads that are not in the sheet; rejects a tab without Lead 
   const o2 = await runPush({ db: db2, google: bare });
   assert.match(o2.errors.Plain, /Run Import first/);
   assert.equal(db2.leads[0].synced_at, null, 'nothing was marked synced');
+});
+
+
+test('push: an agent can sync only their own tab and cannot drain global CallEvents', async () => {
+  const source = workbook();
+  const tabs = {
+    Arslan: source.Arslan.map((r) => [...r]),
+    'Ali Zain': source.Arslan.map((r) => [...r]),
+  };
+  const google = asGoogle(tabs);
+  const events = [{ id: 99, received_at: 't', event_id: 'e99', call_id: 'global-event', event_type: 'Call', from_number: '+1', to_number: '+2' }];
+  const db = fakeDb([], events);
+  await runImport({ db, google, tabs: ['Arslan', 'Ali Zain'] });
+
+  const arslan = db.leads.find((l) => l.sheet_name === 'Arslan');
+  const ali = db.leads.find((l) => l.sheet_name === 'Ali Zain');
+  Object.assign(arslan, { note: 'Arslan-only edit', updated_at: '2999-01-01T00:00:00.000Z' });
+  Object.assign(ali, { note: 'Ali-only edit', updated_at: '2999-01-01T00:00:00.000Z' });
+
+  const out = await runPush({ db, google, sheetName: 'Arslan', includeEvents: false });
+  assert.equal(out.updated, 1);
+  assert.equal(out.callEvents, 0);
+  assert.equal(events[0].synced_at, undefined, 'agent push leaves global CallEvents untouched');
+  const arslanRow = tabs.Arslan.find((r) => r[HEADERS.length] === arslan.id);
+  const aliRow = tabs['Ali Zain'].find((r) => r[HEADERS.length] === ali.id);
+  assert.equal(arslanRow[HEADERS.indexOf('Note')], 'Arslan-only edit');
+  assert.equal(aliRow[HEADERS.indexOf('Note')], '');
+  assert.equal((await db.dirtyLeads(10, 'Ali Zain')).length, 1, 'other agent data stays dirty for its own sync');
 });
 
 test('push: call events go to a CallEvents tab', async () => {
