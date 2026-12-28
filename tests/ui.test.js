@@ -211,6 +211,7 @@ test('agent: dial, pick Voicemail, Save & Next, then Undo restores the lead', op
   $('dialBtn').click();
   await waitFor(() => w.__testCallDestinations.length === 2, 'second number dial request');
   assert.equal(w.__testCallDestinations[1], '202-555-0106');
+  await waitFor(() => !$('hangBtn').disabled, 'second Hang Up enabled');
   $('hangBtn').click();
   await waitFor(() => /Call ended/.test($('callPill').textContent), 'second call ended');
   $('voicemailBtn').click();
