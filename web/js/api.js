@@ -35,6 +35,7 @@
     smartDialerGenerateCallDescription: 'generateCallDescription',
     smartDialerImportMyLeads: 'importMyLeads', smartDialerPushMyChanges: 'pushMyChanges',
     adminNumbers: 'adminNumbers', adminSync: 'adminSync', adminDiagnostics: 'adminDiagnostics',
+    adminResetAgentPassword: 'adminResetAgentPassword',
   };
   const RETRY_SAFE = new Set(['dialer_get_state', 'dialer_get_lead', 'dialer_admin_overview']); // reads only
 

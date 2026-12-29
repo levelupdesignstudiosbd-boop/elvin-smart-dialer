@@ -7,7 +7,7 @@
   const $ = (id) => document.getElementById(id);
   const ico = (name) => `<svg class="icon"><use href="icons.svg#i-${name}"/></svg>`;
 
-  const S = { me: null, users: [], inventory: [], inventoryError: '', lastSync: {}, drafts: new Map(), loading: false };
+  const S = { me: null, users: [], inventory: [], inventoryError: '', lastSync: {}, drafts: new Map(), loading: false, passwordUserId: null };
 
   const fmt = (n) => { const m = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(n); return m ? `+1 ${m[1]} ${m[2]} ${m[3]}` : n; };
   const ago = (iso) => {
@@ -53,6 +53,7 @@
     const dirty = isDirty(u);
     const count = d.all ? 'All numbers' : `${d.assigned.size} number${d.assigned.size === 1 ? '' : 's'} assigned`;
     const now = u.selectedCallerId ? `Dialing from ${fmt(u.selectedCallerId)}` : 'No number selected yet';
+    const canResetPassword = S.me?.role === 'admin' && u.role === 'agent';
     return `<div class="bezel-core agent-core" data-user="${esc(u.id)}">
       <div class="agent-head">
         <span class="avatar">${esc(initials(u.name))}</span>
@@ -63,6 +64,7 @@
       <div class="agent-foot">
         <span class="small">${esc(locked(u) ? 'Only an admin can change this account.' : count)}${dirty ? ' · <span class="dirty">unsaved changes</span>' : ''}</span>
         <span class="btns">
+          ${canResetPassword ? '<button type="button" class="btn sm" data-reset-password>Reset password</button>' : ''}
           <button type="button" class="btn sm" data-revert ${dirty ? '' : 'disabled'}>Revert</button>
           <button type="button" class="btn sm btn-ink" data-save ${dirty && !locked(u) ? '' : 'disabled'}><span class="lbl">Save</span><span class="cap">${ico('check')}</span></button>
         </span>
@@ -153,6 +155,48 @@
     }
   }
 
+  function openPasswordDialog(id) {
+    const user = S.users.find((x) => x.id === id);
+    if (S.me?.role !== 'admin' || !user || user.role !== 'agent') return;
+    S.passwordUserId = id;
+    $('supPasswordDialogTitle').textContent = `Reset password · ${user.name}`;
+    $('supPasswordNew').value = '';
+    $('supPasswordConfirm').value = '';
+    $('supPasswordError').textContent = 'Use at least 12 characters.';
+    $('supPasswordDialog').showModal();
+    $('supPasswordNew').focus();
+  }
+
+  async function submitPasswordReset() {
+    const button = $('supPasswordSaveBtn');
+    const user = S.users.find((x) => x.id === S.passwordUserId);
+    const password = $('supPasswordNew').value;
+    const confirmation = $('supPasswordConfirm').value;
+    const error = $('supPasswordError');
+    if (S.me?.role !== 'admin' || !user || user.role !== 'agent') {
+      error.textContent = 'Admin permission is required to reset an agent password.';
+      return;
+    }
+    if (password.length < 12 || password.length > 72) {
+      error.textContent = 'Password must be between 12 and 72 characters.';
+      return;
+    }
+    if (password !== confirmation) {
+      error.textContent = 'The passwords do not match.';
+      return;
+    }
+    button.disabled = true;
+    try {
+      const result = await call('adminResetAgentPassword', user.id, password);
+      $('supPasswordDialog').close();
+      toast(`Password reset for ${result.fullName || user.name}. Share it with the agent privately.`);
+    } catch (err) {
+      error.textContent = err.message || 'Could not reset the password.';
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function runSync(kind, button) {
     button.disabled = true; button.classList.add('is-loading');
     try {
@@ -197,7 +241,8 @@
       rerenderCard(id);
       const again = [...card.ownerDocument.querySelectorAll(`[data-card="${CSS.escape(id)}"] [data-phone]`)].find((b) => b.dataset.phone === n);
       if (again) again.focus(); // keep keyboard position after the card re-renders
-    } else if (event.target.closest('[data-revert]')) { S.drafts.delete(id); rerenderCard(id); }
+    } else if (event.target.closest('[data-reset-password]')) openPasswordDialog(id);
+    else if (event.target.closest('[data-revert]')) { S.drafts.delete(id); rerenderCard(id); }
     else if (event.target.closest('[data-save]')) save(id);
   });
   $('supAgents').addEventListener('change', (event) => {
@@ -212,5 +257,14 @@
   $('supImportBtn').addEventListener('click', (e) => runSync('import', e.currentTarget));
   $('supPushBtn').addEventListener('click', (e) => runSync('push', e.currentTarget));
   $('supHealthBtn').addEventListener('click', runHealth);
+  $('supPasswordCancelBtn').addEventListener('click', () => $('supPasswordDialog').close());
+  $('supPasswordSaveBtn').addEventListener('click', submitPasswordReset);
+  $('supPasswordDialog').addEventListener('close', () => {
+    S.passwordUserId = null;
+    $('supPasswordNew').value = '';
+    $('supPasswordConfirm').value = '';
+    $('supPasswordError').textContent = '';
+    $('supPasswordSaveBtn').disabled = false;
+  });
   document.addEventListener('elvin:supervisor-open', load);
 })();

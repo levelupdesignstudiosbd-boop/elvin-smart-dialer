@@ -182,6 +182,21 @@
   </main>
 </div>
 
+<dialog id="supPasswordDialog" style="border:0;border-radius:18px;padding:24px;width:min(440px,calc(100vw - 32px));box-shadow:0 24px 80px rgba(0,0,0,.28)">
+  <div style="display:grid;gap:12px;min-width:0">
+    <h3 id="supPasswordDialogTitle" style="margin:0">Reset agent password</h3>
+    <p class="small" style="margin:0">Set a temporary password with at least 12 characters. Give it to the agent privately.</p>
+    <label class="field-label" for="supPasswordNew">New password</label>
+    <input id="supPasswordNew" class="info-edit-input" type="password" autocomplete="new-password" minlength="12" maxlength="72" placeholder="Enter new password">
+    <label class="field-label" for="supPasswordConfirm">Confirm new password</label>
+    <input id="supPasswordConfirm" class="info-edit-input" type="password" autocomplete="new-password" minlength="12" maxlength="72" placeholder="Enter it again">
+    <div id="supPasswordError" class="small" role="status" aria-live="polite"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+      <button type="button" class="btn sm" id="supPasswordCancelBtn">Cancel</button>
+      <button type="button" class="btn sm btn-ink" id="supPasswordSaveBtn">Reset password</button>
+    </div>
+  </div>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="phone-color-popover" id="phoneColorPopover" role="group" aria-label="Set phone number colour" hidden>
   <span class="phone-color-popover-label">NUMBER COLOUR</span>
