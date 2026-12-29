@@ -264,6 +264,26 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
     requireSupervisor(c);
     return { success: true, numbers: await mc.callerIds(c.user, { all: true }) };
   },
+  async adminResetAgentPassword(c, [userId, newPassword]) {
+    if (c.user.role !== 'admin') throw new HttpError(403, 'Only an admin can reset agent passwords.');
+    const id = String(userId ?? '').trim();
+    const password = String(newPassword ?? '');
+    if (!id) throw new HttpError(400, 'Choose an agent account.');
+    if (password.length < 12 || password.length > 72) {
+      throw new HttpError(400, 'Password must be between 12 and 72 characters.');
+    }
+    const { data: target, error: targetError } = await svc.from('profiles')
+      .select('id, full_name, role, enabled')
+      .eq('id', id)
+      .maybeSingle();
+    if (targetError) throw new Error(targetError.message);
+    if (!target || target.role !== 'agent' || !target.enabled) {
+      throw new HttpError(404, 'Enabled agent account not found.');
+    }
+    const { error: resetError } = await svc.auth.admin.updateUserById(id, { password });
+    if (resetError) throw new Error(`Could not reset password: ${resetError.message}`);
+    return { success: true, fullName: target.full_name };
+  },
   async adminSync(c, [kind]) {
     requireSupervisor(c);
     if (kind === 'import') return { success: true, kind, summary: await doImport() };
