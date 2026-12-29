@@ -1,5 +1,27 @@
 (() => {
   "use strict";
+  // The worker can inject this file again into an already-open MightyCall tab.
+  // Register this listener before the DOM guard so shortcut teaching still works.
+  if (!window.__elvinTeachMessageListener) {
+    window.__elvinTeachMessageListener = true;
+    chrome.runtime.onMessage.addListener((message, sender, respond) => {
+      if (message?.type !== "ELVIN_BEGIN_TEACH" ||
+          !["answer", "hangup"].includes(message.which)) return;
+
+      const which = message.which;
+      chrome.storage.local.set({ teach: { which, until: Date.now() + 60000 } }).then(() => {
+        const box = document.createElement("div");
+        box.textContent = "Elvin: now click the " + (which === "answer" ? "Answer" : "Hang Up") + " button";
+        box.style.cssText = "position:fixed;top:8px;left:8px;z-index:2147483647;background:#111;color:#fff;padding:8px 12px;font:14px sans-serif;border-radius:6px;pointer-events:none";
+        document.documentElement.append(box);
+        setTimeout(() => box.remove(), 4000);
+        respond({ ok: true });
+      }, error => respond({ ok: false, error: error.message }));
+
+      return true;
+    });
+  }
+
   if (window.__elvinDom) return;
   const NOISE = /hover|focus|active|press|ripple|wave|pulse|anim/i;
   const classes = el => [...el.classList].filter(c => !NOISE.test(c)).sort().join(".");
@@ -72,5 +94,6 @@
     if ((await chrome.storage.local.get(other))[other]?.sig === entry.sig) return note("that looks identical to the other button. Not saved.");
     await chrome.storage.local.set({ ["btn_" + teach.which]: entry });
     note((teach.which === "answer" ? "Answer" : "Hang Up") + " button saved");
+    chrome.runtime.sendMessage({ type: "ELVIN_TEACH_SAVED" }).catch(() => {});
   }, true);
 })();

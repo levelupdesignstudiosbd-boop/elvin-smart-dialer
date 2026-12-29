@@ -1,6 +1,6 @@
-# Elvin Smart Dialer Bridge 2.4.3
+# Elvin Smart Dialer Bridge 2.4.4
 
-> **v2.4.3: Netlify.** The dashboard now runs on Netlify (`https://<your-site>.netlify.app`). The bridge loads on `*.netlify.app`
+> **v2.4.4: Netlify + reliable Mac button-training shortcut bridge.** The dashboard now runs on Netlify (`https://<your-site>.netlify.app`). The bridge loads on `*.netlify.app`
 > pages and pairs with the *exact origin* you click the icon on, so no other Netlify site can ever drive your calls.
 > The old Apps Script hosts still work during the migration. **Custom domain?** Add it in three places:
 > `manifest.json` (`matches` + `host_permissions`), `dashboard-content.js` (`isDashboardHost`) and `service-worker.js` (`NETLIFY_HOST`).
@@ -10,6 +10,20 @@
 2.2.0 plus live-call audio capture for Deepgram transcripts.
 Answer and Hang Up are unchanged: they still click MightyCall's own buttons using the DOM signatures
 you taught (`btn_answer`, `btn_hangup`). No screen coordinates, no SDK, no auto-answer.
+
+## Fresh install for each employee
+
+1. Extract this ZIP into a permanent folder on that computer. Do not move the folder after loading it.
+2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the extracted folder containing `manifest.json`.
+3. Confirm version **2.4.4**. Pin the extension to Chrome's toolbar.
+4. Sign in to MightyCall and open the dashboard at `https://elvin-smart-dialer.netlify.app`.
+5. While on the dashboard, click the Elvin extension icon once. This pairs that Chrome profile with the dashboard.
+6. Train Answer during a test call: switch to MightyCall, press **Alt+Shift+A** (Option+Shift+A on Mac), then click the visible Answer button within 60 seconds.
+7. While that test call is connected, press **Alt+Shift+H** (Option+Shift+H on Mac), then click the visible Hang Up button within 60 seconds.
+8. Wait for the "button saved" notice and the green **OK** extension badge after each training action. Reload the dashboard tab.
+9. Allow microphone access from Extension options only if the employee will use live transcripts.
+
+Each employee's Chrome profile stores its own pairing and taught button signatures. Do not copy another employee's Chrome storage. If the extension folder is moved later, its ID and saved training may change.
 
 ## Update safely (do NOT remove the extension)
 1. Open `chrome://extensions`, turn on Developer mode, and find **Elvin Smart Dialer Bridge**.
