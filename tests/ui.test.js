@@ -68,6 +68,22 @@ test('manual notes can enable and generate the CRM description after the call en
   assert.match(edge, /manual notes or transcript/);
 });
 
+test('Mac training shortcuts reach MightyCall and confirm saved buttons', () => {
+  const manifest = JSON.parse(read('extension/manifest.json'));
+  const worker = read('extension/service-worker.js');
+  const content = read('extension/mightycall-content.js');
+
+  assert.equal(manifest.version, '2.4.4');
+  assert.equal(manifest.commands['teach-answer'].suggested_key.mac, 'Alt+Shift+A');
+  assert.equal(manifest.commands['teach-hangup'].suggested_key.mac, 'Alt+Shift+H');
+  assert.match(worker, /chrome\.commands\.onCommand\.addListener/);
+  assert.match(worker, /ELVIN_BEGIN_TEACH/);
+  assert.match(content, /window\.__elvinTeachMessageListener/);
+  assert.match(content, /chrome\.runtime\.onMessage\.addListener/);
+  assert.match(content, /ELVIN_BEGIN_TEACH/);
+  assert.match(content, /ELVIN_TEACH_SAVED/);
+});
+
 // ---- fake transport ---------------------------------------------------------------------------
 async function runRpc(session, name, params = {}) {
   const c = await db.connect();
