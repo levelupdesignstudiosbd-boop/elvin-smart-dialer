@@ -1419,7 +1419,6 @@ setBusy(false);
 updateButtons();
 }
 }
-}
 // Transcription events are relayed by the Chrome extension from its offscreen audio recorder.
 window.addEventListener("message", async (event) => {
 if (event.source !== window) return;
