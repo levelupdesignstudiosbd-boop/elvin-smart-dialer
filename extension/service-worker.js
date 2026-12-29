@@ -54,6 +54,29 @@ async function emit(tabId, payload) {
 
 // Pairing: only the dashboard you clicked the toolbar icon on may send call commands.
 // Clicking the icon on a MightyCall tab (while a transcript is prepared) starts audio capture.
+// Chrome-level shortcuts are more reliable on macOS than listening for Option+Shift
+// inside a webpage (Option may be consumed by the keyboard layout as a character key).
+chrome.commands.onCommand.addListener(async command => {
+  const which = command === "teach-answer" ? "answer" : command === "teach-hangup" ? "hangup" : null;
+  if (!which) return;
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab?.id || !isMightyCallUrl(tab.url)) {
+    if (tab?.id) await badge(tab.id, "MC?", "#b45309");
+    log("-", "teach shortcut ignored: active tab is not MightyCall", tab?.url || "no active tab");
+    return;
+  }
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["mightycall-content.js"] });
+    const result = await chrome.tabs.sendMessage(tab.id, { type: "ELVIN_BEGIN_TEACH", which });
+    if (!result?.ok) throw new Error(result?.error || "MightyCall content script did not acknowledge the shortcut.");
+    await badge(tab.id, "TEACH", "#0f766e");
+    log("-", "button teaching started", which, "tab", tab.id);
+  } catch (error) {
+    await badge(tab.id, "ERR", "#b91c1c");
+    log("-", "button teaching could not start", which, error.message);
+  }
+});
+
 chrome.action.onClicked.addListener(async tab => {
   const id = deploymentId(tab.url);
   if (id) {
@@ -71,6 +94,12 @@ chrome.action.onClicked.addListener(async tab => {
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return;
+
+  // Button-training confirmation from a MightyCall frame.
+  if (msg?.type === "ELVIN_TEACH_SAVED" && sender.tab?.id != null) {
+    badge(sender.tab.id, "OK", "#166534").then(() => respond({ ok: true }));
+    return true;
+  }
 
   // Events from our own offscreen audio document (no sender.tab).
   if (msg?.type === "ELVIN_OFFSCREEN_EVENT") {
