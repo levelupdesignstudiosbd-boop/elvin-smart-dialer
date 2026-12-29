@@ -34,6 +34,19 @@ async function waitFor(fn, what, ms = 5000) {
 const $ = (id) => w.document.getElementById(id);
 const sql = (q, p) => db.query(q, p).then((r) => r.rows);
 
+test('call completion is manual-only and never polls MightyCall history', () => {
+  const app = read('web/js/app.js');
+  const api = read('web/js/api.js');
+  const edge = read('supabase/functions/api/index.ts');
+  assert.doesNotMatch(app, /startPolling|stopPolling|smartDialerPollCallHistory|pollTimer/);
+  assert.doesNotMatch(api, /smartDialerPollCallHistory|pollCallHistory/);
+  assert.doesNotMatch(edge, /async pollCallHistory/);
+  assert.match(app, /extensionCall\("ANSWER_COORDS"\)/);
+  assert.match(app, /extensionCall\("HANGUP_COORDS"\)/);
+  assert.match(app, /hang\.disabled = !state\.callStarted \|\| state\.busy;/);
+  assert.match(app, /await markCallEnded\(\)/);
+});
+
 // ---- fake transport ---------------------------------------------------------------------------
 async function runRpc(session, name, params = {}) {
   const c = await db.connect();

@@ -31,7 +31,7 @@
   };
   const EDGE = {
     smartDialerGetCallerIds: 'getCallerIds', smartDialerSetCallerId: 'setCallerId', smartDialerStartCall: 'startCall',
-    smartDialerPollCallHistory: 'pollCallHistory', smartDialerEndCall: 'endCall', smartDialerCreateDeepgramToken: 'createDeepgramToken',
+    smartDialerEndCall: 'endCall', smartDialerCreateDeepgramToken: 'createDeepgramToken',
     smartDialerGenerateCallDescription: 'generateCallDescription',
     smartDialerImportMyLeads: 'importMyLeads', smartDialerPushMyChanges: 'pushMyChanges',
     adminNumbers: 'adminNumbers', adminSync: 'adminSync', adminDiagnostics: 'adminDiagnostics',
