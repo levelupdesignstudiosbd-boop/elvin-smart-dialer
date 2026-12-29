@@ -81,7 +81,9 @@ test('call status polling does not mistake ringing or connected calls for comple
   assert.equal(isCallTerminal({ callStatus: 'Dialing', duration: '' }), false);
   assert.equal(isCallConnected({ callStatus: 'Connected', duration: '0' }), true);
   assert.equal(isCallConnected({ callStatus: null, duration: '0', called: [{ isConnected: true }] }), true);
-  assert.equal(isCallTerminal({ callStatus: 'Connected', duration: '23066' }), true);
+  assert.equal(isCallTerminal({ callStatus: 'Connected', duration: '23066' }), false);
+  assert.equal(isCallConnected({ callStatus: 'Connected', duration: '23066' }), true);
+  assert.equal(isCallTerminal({ callStatus: 'Answered', duration: '23066' }), false);
   assert.equal(isCallTerminal({ callStatus: 'Missed', duration: '0' }), true);
   assert.equal(isCallTerminal({ callStatus: 'Canceled', duration: '0' }), true);
   assert.equal(isCallTerminal({ callStatus: 'Completed', duration: '23066' }), true);

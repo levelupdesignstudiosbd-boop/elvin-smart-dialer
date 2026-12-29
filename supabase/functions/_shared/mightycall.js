@@ -136,7 +136,7 @@ export function isCallTerminal(call) {
   const status = normalizedCallStatus(call);
   if (["missed", "no answer", "failed", "canceled", "cancelled", "dropped", "completed", "complete", "ended", "call ended", "voicemail", "rejected", "busy"].includes(status)) return true;
   const duration = Number(call && (call.duration ?? call.callDuration));
-  if (["connected", "answered"].includes(status)) return Number.isFinite(duration) && duration > 0;
+  if (["connected", "answered"].includes(status)) return false;
   if (Number.isFinite(duration) && duration > 0 && !["ringing", "dialing", "in progress", "initiated", "call started"].includes(status)) return true;
   return false;
 }
