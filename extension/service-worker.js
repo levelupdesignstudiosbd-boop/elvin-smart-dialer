@@ -205,7 +205,23 @@ async function handle({ action, requestId, accessToken, leadRow }, tab) {
 
   const { tabs, hits } = await locate(which);
   if (!tabs) return no("MIGHTYCALL_TAB_NOT_FOUND", "Open MightyCall in this Chrome profile.");
-  if (!hits.length) return no("BUTTON_NOT_SHOWING", "No " + label + " button is showing in MightyCall. Nothing was clicked.");
+  if (!hits.length) {
+    // The other party may have ended the call first, which removes MightyCall's
+    // Hang Up control. Only reconcile this after the user's explicit dashboard
+    // Hang Up click and only when a single MightyCall tab reports an idle phone.
+    if (which === "hangup" && tabs === 1) {
+      const [mcTab] = await chrome.tabs.query({ url: MC_URLS });
+      const phone = mcTab ? await getWebPhoneStatus(mcTab.id) : { available: false };
+      if (phone.available && ["ready", "registered"].includes(phone.phoneStatus)) {
+        return {
+          ok: true, code: "ALREADY_ENDED", alreadyEnded: true, webPhone: phone,
+          message: "MightyCall confirms the phone is idle. The other party has already ended this call; the dashboard can now close the call session."
+        };
+      }
+      return no("BUTTON_NOT_SHOWING", "MightyCall has no visible Hang Up button, but its phone is not confirmed idle. Nothing was changed.");
+    }
+    return no("BUTTON_NOT_SHOWING", "No " + label + " button is showing in MightyCall. Nothing was clicked.");
+  }
   if (hits.length > 1 || hits[0].count > 1) return no("AMBIGUOUS_BUTTON", "More than one " + label + " button matches. Nothing was clicked.");
 
   const target = { tabId: hits[0].tabId, frameIds: [hits[0].frameId] };

@@ -114,6 +114,10 @@ $("total").textContent = data.totalLeads || 0;
 $("dialed").textContent = data.dialed || 0;
 $("remaining").textContent = data.remaining || 0;
 }
+function getDescriptionSource() {
+const manualNotes = String($("notes") ? $("notes").value : "").trim();
+return manualNotes || String(state.transcriptText || "").trim();
+}
 function updateButtons() {
 const hasLead = Boolean(state.lead);
 const modeLocked = state.busy || state.callStarted || state.callEnded ||
@@ -155,7 +159,7 @@ const startTranscript = $("startTranscriptBtn");
 if (startTranscript) startTranscript.disabled = !state.extReady || state.busy || state.transcriptActive || state.transcriptPrepared;
 const stopTranscript = $("stopTranscriptBtn");
 if (stopTranscript) stopTranscript.disabled = (!state.transcriptActive && !state.transcriptPrepared) || state.busy;
-const hasTranscript = String(state.transcriptText || "").trim().length >= 20;
+const hasDescriptionSource = getDescriptionSource().length >= 20;
 const outcomeSelect = $("descriptionOutcomeSelect");
 if (outcomeSelect) {
 // Keep the options visible/selectable even before a transcript exists.
@@ -167,7 +171,7 @@ outcomeSelect.value = state.descriptionOutcome || "";
 const generate = $("generateDescriptionBtn");
 if (generate) {
 generate.hidden = !state.descriptionOutcome || state.aiSummaryPendingSave;
-generate.disabled = !state.callEnded || !hasTranscript || !state.descriptionOutcome || state.busy;
+generate.disabled = !state.callEnded || !hasDescriptionSource || !state.descriptionOutcome || state.busy;
 }
 const saveDescription = $("saveDescriptionBtn");
 if (saveDescription) {
@@ -945,6 +949,7 @@ throw err;
 function scheduleNotesSave() {
 if (!state.lead) return;
 state.notesDirty = true;
+updateButtons();
 if (state.transcriptActive || state.aiSummaryPendingSave || (state.callEnded && state.transcriptText.trim())) {
 $("noteStatus").textContent = "Unsaved call notes";
 return;
@@ -1353,17 +1358,20 @@ updateButtons();
 }
 async function generateCallDescription() {
 if (!state.callEnded || state.busy || !state.descriptionOutcome) return;
-const transcript = String(state.transcriptText || $("notes").value || "").trim();
-if (transcript.length < 20) {
-toast("Not enough transcript captured to generate a useful description.");
+const source = getDescriptionSource();
+if (source.length < 20) {
+toast("Add at least 20 characters of call notes or capture a transcript before generating.");
 return;
 }
 setBusy(true);
 $("aiStatus").textContent = "Groq is creating the CRM description…";
 try {
-const result = await serverCall("smartDialerGenerateCallDescription", transcript);
+// Save the representative's rough notes first so the original source remains in the lead Notes cell.
+await flushPendingNotes();
+const result = await serverCall("smartDialerGenerateCallDescription", source, state.descriptionOutcome);
 if (!result || !result.description) throw new Error("Groq did not return a description.");
 $("notes").value = result.description;
+state.notesDirty = false;
 state.aiSummaryPendingSave = true;
 $("noteStatus").textContent = "Description generated — not saved yet.";
 $("aiStatus").textContent = "Generated with " + (result.model || "Groq") + ". Review or edit it, then save.";
