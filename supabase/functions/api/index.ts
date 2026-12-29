@@ -2,7 +2,7 @@
 // Pure database work runs in Postgres RPCs called straight from the browser; this function never trusts the
 // client: identity comes from the JWT, caller-ID limits from the supervisor's assignments in the database.
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { callMatchesLead, createMightyCall, extractCallId, isCallConnected, isCallTerminal, pickCallerId } from '../_shared/mightycall.js';
+import { createMightyCall, extractCallId, pickCallerId } from '../_shared/mightycall.js';
 import { createGoogleSheets, runImport, runPush, supabaseSyncDb } from '../_shared/sheets.js';
 import { digitsOf, requireE164 } from '../_shared/phone.js';
 
@@ -191,23 +191,6 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
       }
     }
     return { success: true, message: 'MightyCall accepted the request from ' + from + ' to ' + claim.to + '. Waiting for agent connection confirmation.', rowNumber: row, callId, fromNumber: from, toNumber: claim.to };
-  },
-
-  async pollCallHistory(c, [row]) {
-    const ctx = await c.rpc('dialer_poll_context', { p_seq: row });
-    if (ctx.done) return { success: true, lead: ctx.lead, callEnded: true, callStatus: ctx.lead.lastCallResult || ctx.lead.status || 'Call Ended' };
-    if (!ctx.lead.lastDialed) return { success: true, lead: ctx.lead, callEnded: false };
-    const calls = await mc.recentCalls(c.user);
-    const match = calls.find((call: any) => callMatchesLead(call, ctx.lead, storedCallerId(c)));
-    if (!match) return { success: true, lead: ctx.lead, callEnded: false };
-    const callId = extractCallId(match);
-    const callStatus = String(match.callStatus || match.status || '');
-    const agentConnected = isCallConnected(match);
-    if (!isCallTerminal(match)) {
-      return { success: true, lead: ctx.lead, callEnded: false, callStatus, agentConnected, callId };
-    }
-    const lead = await c.rpc('dialer_apply_call', { p_seq: row, p_call: { callId, callStatus: callStatus || 'Call Ended', dateTimeUtc: match.dateTimeUtc, duration: match.duration } });
-    return { success: true, lead, callEnded: true, callId, callStatus: callStatus || 'Call Ended', duration: match.duration || '' };
   },
 
   async endCall(c, [row]) {

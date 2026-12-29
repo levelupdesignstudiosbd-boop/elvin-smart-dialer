@@ -3,8 +3,6 @@ if (window.ElvinApi) {
 const PAGE_CHANNEL = "ELVIN_SMART_DIALER_PAGE";
 const EXT_CHANNEL = "ELVIN_SMART_DIALER_EXTENSION";
 const EVENT_CHANNEL = "ELVIN_SMART_DIALER_EXTENSION_EVENT";
-// Set to true only after the exact pink Hang Up point is supplied and added to the extension.
-const HANGUP_COORDINATES_SET = true;
 const state = {
 view: 'dialer',
 userProfile: null,
@@ -16,7 +14,6 @@ lead: null,
 busy: false,
 callStarted: false,
 callEnded: false,
-pollTimer: null,
 noteTimer: null,
 extReady: false,
 extensionDetected: false,
@@ -152,7 +149,7 @@ button.classList.toggle("selected", button.dataset.leadPhone === state.selectedL
 const answer = $("answerBtn");
 if (answer) answer.disabled = !state.callStarted || state.agentAccepted || state.busy;
 const hang = $("hangBtn");
-if (hang) hang.disabled = !state.callStarted || state.busy || !HANGUP_COORDINATES_SET;
+if (hang) hang.disabled = !state.callStarted || state.busy;
 // The recorder is a day-long session: it can be started before the first call.
 const startTranscript = $("startTranscriptBtn");
 if (startTranscript) startTranscript.disabled = !state.extReady || state.busy || state.transcriptActive || state.transcriptPrepared;
@@ -233,7 +230,7 @@ state.aiSummaryPendingSave = false;
 state.descriptionOutcome = "";
 state.transcriptStartedAt = null;
 state.previousNotesBeforeTranscript = lead && lead.notes ? String(lead.notes) : "";
-stopPolling();
+
 const tStatus = $("transcriptStatus");
 if (tStatus) {
 tStatus.textContent = state.transcriptActive
@@ -880,7 +877,7 @@ state.lastEvent = "CALL_REQUESTED";
 setCallPill("Waiting for agent connection", "warn");
 setLeadCallMessage("Request accepted for From " + (result.fromNumber || state.selectedCallerId) + " to " + (result.toNumber || state.selectedLeadPhone) + ". Waiting for MightyCall to confirm the agent line. No connection is assumed yet.", true);
 updateButtons();
-startPolling();
+
 toast(result.message || "MightyCall accepted the request. Waiting for agent connection confirmation.");
 } catch (err) {
 setCallPill("Call not started", "warn");
@@ -903,7 +900,7 @@ setCallPill("Call connected", "ok");
 setLeadCallMessage("Call answered. " + (state.transcriptActive ? "Deepgram is capturing this call." : "Start the daily transcript session from the top bar when ready."), true);
 if ($("transcriptStatus")) $("transcriptStatus").textContent = state.transcriptActive ? "Deepgram running · capturing this call" : "Transcript off";
 if (state.transcriptActive) $("aiStatus").textContent = "Capturing audio for this answered call.";
-startPolling();
+
 updateButtons();
 toast("Answer command sent once. You can now start the live transcript after required consent.");
 } catch (err) {
@@ -919,7 +916,7 @@ try {
 const result = await extensionCall("HANGUP_COORDS");
 if (!result || !result.ok) throw new Error(result && result.error ? result.error : "Could not send Hang Up to MightyCall.");
 await serverCall("smartDialerEndCall", state.lead.rowNumber);
-await markCallEnded("Dashboard Hang Up");
+await markCallEnded();
 toast("Call ended. You can choose another number on this lead or press Next when finished.");
 } catch (err) {
 toast(err.message);
@@ -971,7 +968,7 @@ try {
 if (state.callStarted) {
 const ended = await extensionCall("HANGUP_COORDS");
 if (!ended || !ended.ok) throw new Error(ended && ended.error ? ended.error : "MightyCall Hang Up was not confirmed. The lead was not changed.");
-await markCallEnded("Disposition button");
+await markCallEnded();
 }
 if (!state.callEnded) throw new Error("Use a disposition only after the call has ended or after it is sent to voicemail.");
 clearTimeout(state.noteTimer);
@@ -1206,7 +1203,7 @@ if (state.queueRefreshTimer) clearInterval(state.queueRefreshTimer);
 state.queueRefreshTimer = null;
 }
 
-async function markCallEnded(source, callStatus = "") {
+async function markCallEnded() {
 if (!state.lead || (!state.callStarted && state.callEnded)) return;
 // Allow a short tail for Deepgram to return the final utterance, without stopping the day-long stream.
 if (state.transcriptActive && state.captureLeadAudio) {
@@ -1221,14 +1218,10 @@ if (state.transcriptText.trim()) renderLiveTranscript();
 state.callStarted = false;
 state.callEnded = true;
 state.agentAccepted = false;
-stopPolling();
-const terminalStatus = String(callStatus || "").trim();
+
 void pushSavedChangesToSheet(state.lead.rowNumber);
-const missed = ["missed", "no answer", "failed", "canceled", "cancelled", "dropped", "rejected"].includes(terminalStatus.toLowerCase());
-setCallPill(missed ? "Call missed" : "Call ended", missed ? "warn" : "ok");
-setLeadCallMessage(missed
-? "MightyCall recorded this attempt as " + terminalStatus + ". No connected conversation was recorded. Check that WebPhone is registered/Ready and permitted to place outbound calls before retrying."
-: "Call ended. Mark this number's colour, select another number to call, or press Next when this lead is complete.");
+setCallPill("Call ended", "ok");
+setLeadCallMessage("You ended this call from the dashboard. Mark this number's colour, select another number, or press Next when this lead is complete.");
 if ($("transcriptStatus")) {
 $("transcriptStatus").textContent = state.transcriptActive
 ? "Deepgram running · waiting for next call"
@@ -1238,7 +1231,6 @@ if ($("aiStatus")) $("aiStatus").textContent = state.transcriptText.trim().lengt
 ? "Transcript ready. Select an outcome, generate the CRM description, then save it."
 : "No transcript captured. Voicemail/Wrong Number can still be recorded, or add a manual note.";
 updateButtons();
-if (source) toast("Call completion detected: " + source);
 }
 function downsampleFloat32(input, inputRate, outputRate) {
 if (inputRate === outputRate) return input;
@@ -1426,35 +1418,6 @@ toast(err.message || "Could not save the description.");
 setBusy(false);
 updateButtons();
 }
-}
-function startPolling() {
-stopPolling();
-state.pollTimer = setInterval(async () => {
-if (!state.lead || !state.callStarted) return;
-try {
-const result = await serverCall("smartDialerPollCallHistory", state.lead.rowNumber);
-if (result && result.callEnded) {
-await markCallEnded("MightyCall call history", result.callStatus || "");
-} else if (result && result.agentConnected && state.callStarted && !state.agentAccepted) {
-state.agentAccepted = true;
-state.captureLeadAudio = Boolean(state.transcriptActive);
-setCallPill("Agent connected", "ok");
-setLeadCallMessage("MightyCall confirms the agent line is connected. You can continue the conversation.");
-if ($("transcriptStatus")) $("transcriptStatus").textContent = state.transcriptActive ? "Deepgram running · capturing call" : "Transcript off";
-updateButtons();
-} else if (result && result.callStatus && state.callStarted) {
-setCallPill("MightyCall · " + result.callStatus, "warn");
-setLeadCallMessage("MightyCall call status: " + result.callStatus + ". Waiting for agent connection or call completion.");
-}
-} catch (err) {
-console.warn("MightyCall call-history polling failed:", err.message);
-}
-}, 12000);
-}
-function stopPolling() {
-if (state.pollTimer) {
-clearInterval(state.pollTimer);
-state.pollTimer = null;
 }
 }
 // Transcription events are relayed by the Chrome extension from its offscreen audio recorder.
@@ -1662,7 +1625,7 @@ showLoginScreen(err.message || 'Sign-in failed.');
 }
 }
 function endSession() {
-stopPolling();
+
 stopQueueAutoRefresh();
 if (state.extensionTimer) clearInterval(state.extensionTimer);
 state.extensionTimer = null;
