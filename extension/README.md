@@ -1,6 +1,6 @@
-# Elvin Smart Dialer Bridge 2.4.0
+# Elvin Smart Dialer Bridge 2.4.3
 
-> **v2.4.0: Netlify.** The dashboard now runs on Netlify (`https://<your-site>.netlify.app`). The bridge loads on `*.netlify.app`
+> **v2.4.3: Netlify.** The dashboard now runs on Netlify (`https://<your-site>.netlify.app`). The bridge loads on `*.netlify.app`
 > pages and pairs with the *exact origin* you click the icon on, so no other Netlify site can ever drive your calls.
 > The old Apps Script hosts still work during the migration. **Custom domain?** Add it in three places:
 > `manifest.json` (`matches` + `host_permissions`), `dashboard-content.js` (`isDashboardHost`) and `service-worker.js` (`NETLIFY_HOST`).
@@ -17,10 +17,10 @@ you taught (`btn_answer`, `btn_hangup`). No screen coordinates, no SDK, no auto-
 2. Copy the files from this package **into that same folder**, replacing the old ones.
    (Unpacked extensions get their ID from their folder path. Same folder = same ID = saved training kept.
    A different folder, or Remove + Load unpacked from somewhere else, makes a NEW extension with empty storage.)
-3. Back on `chrome://extensions` press the **reload** arrow on the extension. Confirm version **2.4.0** and the **same ID** as step 1.
+3. Back on `chrome://extensions` press the **reload** arrow on the extension. Confirm version **2.4.3** and the **same ID** as step 1.
    Chrome may say the extension wants new permissions (tab capture, offscreen). Accept.
 4. Reload the MightyCall tab, then the dashboard tab. Click the extension icon once on the dashboard (badge "OK").
-5. Check the dashboard pill reads "Extension v2.4.0 + MightyCall ready".
+5. Check the dashboard pill reads "Extension v2.4.3 + MightyCall ready".
 No other change is needed.
 
 ## If Answer / Hang Up say "not taught" after updating
@@ -90,3 +90,7 @@ New events: `TRANSCRIPTION_STARTED`, `TRANSCRIPT_RESULT`, `TRANSCRIPTION_ERROR`,
 - The extension cannot read who is calling. Press Answer only for the call you just dialed.
 - The Deepgram token from the edge function lives about 60 seconds, so the icon click must follow Start promptly.
 - If MightyCall's audio does not play in the tab Chrome captures (for example a call handled in another app), there is nothing to capture.
+
+## If the other person hangs up first
+
+MightyCall may remove its Hang Up control as soon as the remote party disconnects. In that case, click **Hang Up** once on the dashboard. Version 2.4.3 checks that the single open MightyCall tab reports an idle/registered WebPhone before treating the call as already ended. It does not require another login or another button-training step. If multiple MightyCall tabs are open, or WebPhone still reports an active/unknown state, it will not mark the call ended automatically.

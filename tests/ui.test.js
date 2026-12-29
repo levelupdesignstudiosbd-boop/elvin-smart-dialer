@@ -47,6 +47,27 @@ test('call completion is manual-only and never polls MightyCall history', () => 
   assert.match(app, /await markCallEnded\(\)/);
 });
 
+test('manual Hang Up reconciles a far-end hangup only when MightyCall confirms idle', () => {
+  const extension = read('extension/service-worker.js');
+  assert.match(extension, /which === "hangup" && tabs === 1/);
+  assert.match(extension, /getWebPhoneStatus\(mcTab\.id\)/);
+  assert.match(extension, /\["ready", "registered"\]\.includes\(phone\.phoneStatus\)/);
+  assert.match(extension, /code: "ALREADY_ENDED"/);
+  assert.match(extension, /BUTTON_NOT_SHOWING/);
+});
+
+test('manual notes can enable and generate the CRM description after the call ends', () => {
+  const app = read('web/js/app.js');
+  const edge = read('supabase/functions/api/index.ts');
+  assert.match(app, /function getDescriptionSource\(\)/);
+  assert.match(app, /getDescriptionSource\(\)\.length >= 20/);
+  assert.match(app, /generate\.disabled = !state\.callEnded \|\| !hasDescriptionSource/);
+  assert.match(app, /state\.notesDirty = true;\s*updateButtons\(\)/);
+  assert.match(app, /await flushPendingNotes\(\)/);
+  assert.match(app, /smartDialerGenerateCallDescription", source, state\.descriptionOutcome/);
+  assert.match(edge, /manual notes or transcript/);
+});
+
 // ---- fake transport ---------------------------------------------------------------------------
 async function runRpc(session, name, params = {}) {
   const c = await db.connect();
