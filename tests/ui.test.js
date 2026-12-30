@@ -56,16 +56,32 @@ test('manual Hang Up reconciles a far-end hangup only when MightyCall confirms i
   assert.match(extension, /BUTTON_NOT_SHOWING/);
 });
 
-test('manual notes can enable and generate the CRM description after the call ends', () => {
+test('manual notes can generate and save a CRM description without requiring an outcome', () => {
   const app = read('web/js/app.js');
   const edge = read('supabase/functions/api/index.ts');
   assert.match(app, /function getDescriptionSource\(\)/);
   assert.match(app, /getDescriptionSource\(\)\.length >= 20/);
-  assert.match(app, /generate\.disabled = !state\.callEnded \|\| !hasDescriptionSource/);
-  assert.match(app, /state\.notesDirty = true;\s*updateButtons\(\)/);
+  assert.match(app, /generate\.hidden = !hasLead \|\| state\.aiSummaryPendingSave/);
+  assert.match(app, /generate\.disabled = state\.callStarted \|\| !hasDescriptionSource \|\| state\.busy/);
   assert.match(app, /await flushPendingNotes\(\)/);
   assert.match(app, /smartDialerGenerateCallDescription", source, state\.descriptionOutcome/);
+  assert.match(app, /if \(!state\.descriptionOutcome\) \{[\s\S]*?smartDialerSaveNotes/);
+  assert.match(app, /Description saved to this lead's Notes cell/);
   assert.match(edge, /manual notes or transcript/);
+});
+
+test('Call Finished completes the dashboard call state without sending a MightyCall hangup command', () => {
+  const app = read('web/js/app.js');
+  const css = read('web/css/app.css');
+  assert.match(app, /id="callFinishedBtn"/);
+  assert.match(app, /finished\.disabled = !state\.callStarted \|\| state\.busy/);
+  assert.ok(app.includes('$("callFinishedBtn").addEventListener("click", finishCallFromLead);'));
+  const finish = app.match(/async function finishCallFromLead\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(finish, 'Call Finished handler exists');
+  assert.match(finish[1], /serverCall\("smartDialerEndCall", state\.lead\.rowNumber\)/);
+  assert.match(finish[1], /markCallEnded\(/);
+  assert.doesNotMatch(finish[1], /extensionCall/);
+  assert.match(css, /\.actions \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
 });
 
 test('Mac training shortcuts reach MightyCall and confirm saved buttons', () => {
