@@ -154,6 +154,8 @@ const answer = $("answerBtn");
 if (answer) answer.disabled = !state.callStarted || state.agentAccepted || state.busy;
 const hang = $("hangBtn");
 if (hang) hang.disabled = !state.callStarted || state.busy;
+const finished = $("callFinishedBtn");
+if (finished) finished.disabled = !state.callStarted || state.busy;
 // The recorder is a day-long session: it can be started before the first call.
 const startTranscript = $("startTranscriptBtn");
 if (startTranscript) startTranscript.disabled = !state.extReady || state.busy || state.transcriptActive || state.transcriptPrepared;
@@ -163,20 +165,21 @@ const hasDescriptionSource = getDescriptionSource().length >= 20;
 const outcomeSelect = $("descriptionOutcomeSelect");
 if (outcomeSelect) {
 // Keep the options visible/selectable even before a transcript exists.
-// Generate remains disabled until the call has ended and transcript is ready.
+// A selected outcome is optional; generation is enabled when manual notes or transcript are ready.
 outcomeSelect.disabled = !hasLead || state.busy || state.aiSummaryPendingSave;
 outcomeSelect.hidden = Boolean(state.descriptionOutcome) || state.aiSummaryPendingSave;
 outcomeSelect.value = state.descriptionOutcome || "";
 }
 const generate = $("generateDescriptionBtn");
 if (generate) {
-generate.hidden = !state.descriptionOutcome || state.aiSummaryPendingSave;
-generate.disabled = !state.callEnded || !hasDescriptionSource || !state.descriptionOutcome || state.busy;
+generate.hidden = !hasLead || state.aiSummaryPendingSave;
+generate.disabled = state.callStarted || !hasDescriptionSource || state.busy;
 }
 const saveDescription = $("saveDescriptionBtn");
 if (saveDescription) {
 saveDescription.hidden = !state.aiSummaryPendingSave;
-saveDescription.disabled = !state.callEnded || !state.aiSummaryPendingSave || !state.descriptionOutcome || state.busy;
+saveDescription.disabled = !state.aiSummaryPendingSave || state.callStarted || state.busy;
+setLabel(saveDescription, state.descriptionOutcome ? "Save & Next" : "Save description");
 }
 const canDisposition = hasLead && !state.busy && (state.callStarted || state.callEnded) && !state.aiSummaryPendingSave;
 const choices = $("outcomeChoiceGroup");
@@ -312,6 +315,7 @@ ${contactMarkup}
 <button class="btn btn-go lg" id="dialBtn" aria-keyshortcuts="Alt+Shift+D" title="Dial (Alt+Shift+D)"><span class="lbl">Dial</span><span class="cap"><svg class="icon"><use href="icons.svg#i-phone"/></svg></span></button>
 <button class="btn btn-info lg" id="answerBtn" aria-keyshortcuts="Alt+Shift+A" title="Answer (Alt+Shift+A)" disabled><span class="lbl">Answer</span><span class="cap"><svg class="icon"><use href="icons.svg#i-phone-incoming"/></svg></span></button>
 <button class="btn btn-bad lg" id="hangBtn" aria-keyshortcuts="Alt+Shift+H" title="Hang up (Alt+Shift+H)" disabled><span class="lbl">Hang Up</span><span class="cap"><svg class="icon"><use href="icons.svg#i-phone-disconnect"/></svg></span></button>
+<button type="button" class="btn btn-ink lg" id="callFinishedBtn" aria-label="Call Finished" title="Call Finished · client has disconnected" disabled><span class="lbl">Call Finished</span></button>
 </div>
 <div class="outcome-actions" id="outcomeChoiceGroup">
 <button class="btn btn-warn" id="voicemailBtn" disabled>Voicemail</button>
@@ -348,6 +352,7 @@ updateButtons();
 $("dialBtn").addEventListener("click", dialCurrentLead);
 $("answerBtn").addEventListener("click", answerCall);
 $("hangBtn").addEventListener("click", hangUpOnly);
+$("callFinishedBtn").addEventListener("click", finishCallFromLead);
 $("voicemailBtn").addEventListener("click", () => selectDisposition("Voicemail"));
 $("voicemail2Btn").addEventListener("click", () => selectDisposition("Voicemail 2"));
 $("voicemail3Btn").addEventListener("click", () => selectDisposition("Voicemail 3"));
@@ -929,6 +934,23 @@ setBusy(false);
 updateButtons();
 }
 }
+async function finishCallFromLead() {
+if (!state.lead || !state.callStarted || state.busy) return;
+setBusy(true);
+try {
+await flushPendingNotes();
+await serverCall("smartDialerEndCall", state.lead.rowNumber);
+await markCallEnded("You confirmed the client disconnected. Dashboard controls are ready.");
+// markCallEnded folds in the final transcript tail; persist that final text before unlocking the card.
+await flushPendingNotes();
+toast("Call finished. You can update colours, notes, or choose the next action.");
+} catch (err) {
+toast(err.message || "Could not mark this call as finished.");
+} finally {
+setBusy(false);
+updateButtons();
+}
+}
 async function saveNotes(showMessage = true) {
 if (!state.lead) return;
 clearTimeout(state.noteTimer);
@@ -1208,7 +1230,7 @@ if (state.queueRefreshTimer) clearInterval(state.queueRefreshTimer);
 state.queueRefreshTimer = null;
 }
 
-async function markCallEnded() {
+async function markCallEnded(completionMessage = "You ended this call from the dashboard. Mark this number's colour, select another number, or press Next when this lead is complete.") {
 if (!state.lead || (!state.callStarted && state.callEnded)) return;
 // Allow a short tail for Deepgram to return the final utterance, without stopping the day-long stream.
 if (state.transcriptActive && state.captureLeadAudio) {
@@ -1226,7 +1248,7 @@ state.agentAccepted = false;
 
 void pushSavedChangesToSheet(state.lead.rowNumber);
 setCallPill("Call ended", "ok");
-setLeadCallMessage("You ended this call from the dashboard. Mark this number's colour, select another number, or press Next when this lead is complete.");
+setLeadCallMessage(completionMessage);
 if ($("transcriptStatus")) {
 $("transcriptStatus").textContent = state.transcriptActive
 ? "Deepgram running · waiting for next call"
@@ -1357,7 +1379,7 @@ state.transcriptStopping = false;
 updateButtons();
 }
 async function generateCallDescription() {
-if (!state.callEnded || state.busy || !state.descriptionOutcome) return;
+if (!state.lead || state.callStarted || state.busy) return;
 const source = getDescriptionSource();
 if (source.length < 20) {
 toast("Add at least 20 characters of call notes or capture a transcript before generating.");
@@ -1385,17 +1407,31 @@ updateButtons();
 }
 }
 async function saveDescriptionToSheet() {
-if (!state.lead || !state.callEnded || !state.descriptionOutcome || !state.aiSummaryPendingSave || state.busy) return;
+if (!state.lead || state.callStarted || !state.aiSummaryPendingSave || state.busy) return;
 clearTimeout(state.noteTimer);
 state.noteTimer = null;
 setBusy(true);
 const oldLead = state.lead;
 try {
+const description = String($("notes").value || "").trim();
+if (!description) throw new Error("The generated description is empty.");
+
+if (!state.descriptionOutcome) {
+await serverCall("smartDialerSaveNotes", oldLead.rowNumber, description);
+void pushSavedChangesToSheet(oldLead.rowNumber);
+state.notesDirty = false;
+state.aiSummaryPendingSave = false;
+$("noteStatus").textContent = "Professional description saved.";
+$("aiStatus").textContent = "Description saved to this lead's Notes cell. No outcome was selected, so the lead stays here.";
+toast("Description saved. This lead was not advanced.");
+return;
+}
+
 const result = await serverCall(
 "smartDialerSaveDescriptionAndOutcome",
 oldLead.rowNumber,
 state.descriptionOutcome,
-String($("notes").value || "").trim(),
+description,
 String(state.transcriptText || "").trim(),
 String($("leadEmailInput") ? $("leadEmailInput").value : oldLead.email || "").trim(),
 String($("personOnCallInput") ? $("personOnCallInput").value : oldLead.personOnCall || "").trim(),
