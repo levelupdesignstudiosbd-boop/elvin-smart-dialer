@@ -84,6 +84,26 @@ test('Call Finished completes the dashboard call state without sending a MightyC
   assert.match(css, /\.actions \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
 });
 
+test('Import Leads page pastes, previews, and imports into the authenticated agent tab', () => {
+  const html = read('web/index.html');
+  const app = read('web/js/app.js');
+  const api = read('web/js/api.js');
+  const edge = read('supabase/functions/api/index.ts');
+  const sheets = read('supabase/functions/_shared/sheets.js');
+  assert.match(html, /data-view="import-leads"/);
+  assert.match(html, /id="pasteLeadsBox"/);
+  assert.match(html, /id="sortPasteLeadsBtn"/);
+  assert.match(html, /id="pastePreviewSamples"/);
+  assert.match(html, /id="confirmPasteLeadsBtn"/);
+  assert.match(app, /window\.ElvinLeadImport\.parsePastedLeads/);
+  assert.match(app, /smartDialerAppendPastedLeads/);
+  assert.match(api, /smartDialerAppendPastedLeads: 'appendPastedLeads'/);
+  assert.match(edge, /async appendPastedLeads\(c, \[payload\]\)/);
+  assert.match(edge, /appendPastedRowsToTab\(\{ google, sheetName: c\.user\.sheet_name, rows \}\)/);
+  assert.match(sheets, /export async function appendPastedRowsToTab/);
+  assert.match(sheets, /google\.append\(sheetName, output\)/);
+});
+
 test('Mac training shortcuts reach MightyCall and confirm saved buttons', () => {
   const manifest = JSON.parse(read('extension/manifest.json'));
   const worker = read('extension/service-worker.js');

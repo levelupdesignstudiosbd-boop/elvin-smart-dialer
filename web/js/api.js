@@ -33,7 +33,8 @@
     smartDialerGetCallerIds: 'getCallerIds', smartDialerSetCallerId: 'setCallerId', smartDialerStartCall: 'startCall',
     smartDialerEndCall: 'endCall', smartDialerCreateDeepgramToken: 'createDeepgramToken',
     smartDialerGenerateCallDescription: 'generateCallDescription',
-    smartDialerImportMyLeads: 'importMyLeads', smartDialerPushMyChanges: 'pushMyChanges',
+    smartDialerImportMyLeads: 'importMyLeads', smartDialerAppendPastedLeads: 'appendPastedLeads',
+    smartDialerPushMyChanges: 'pushMyChanges',
     adminNumbers: 'adminNumbers', adminSync: 'adminSync', adminDiagnostics: 'adminDiagnostics',
     adminResetAgentPassword: 'adminResetAgentPassword',
   };

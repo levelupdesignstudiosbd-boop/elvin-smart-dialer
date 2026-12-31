@@ -46,6 +46,8 @@ queueMode: "new",
 contactDirty: false,
 notesDirty: false,
 queueAdvancing: false,
+importPreview: null,
+importBusy: false,
 theme: "light"
 };
 const $ = id => document.getElementById(id);
@@ -1583,15 +1585,149 @@ $("burgerBtn").setAttribute("aria-expanded", String(open));
 document.body.classList.toggle("menu-open", open);
 }
 function showView(name) {
-const view = name === "supervisor" && isSupervisor() ? "supervisor" : "dialer";
+const view = name === "supervisor" && isSupervisor()
+? "supervisor"
+: name === "import-leads" ? "import-leads" : "dialer";
+if (state.importBusy && view !== "import-leads") {
+toast("Your leads are still being added to the assigned Sheet. Please wait for the import to finish.");
+return;
+}
+if (view === "import-leads" && (state.callStarted || state.callEnded || state.busy || state.notesDirty || state.contactDirty)) {
+toast("Finish the current call and save lead edits before opening Import Leads.");
+return;
+}
 state.view = view;
 $("view-dialer").hidden = view !== "dialer";
+$("view-import-leads").hidden = view !== "import-leads";
 $("view-supervisor").hidden = view !== "supervisor";
 document.querySelectorAll(".tab").forEach(tab => tab.setAttribute("aria-selected", String(tab.dataset.view === view)));
 setMenu(false);
 revealIn($("view-" + view));
 if (view === "supervisor") document.dispatchEvent(new CustomEvent("elvin:supervisor-open"));
 }
+function importSampleMarkup(lead, index) {
+const phones = [];
+const makePhonePreview = (label, number) => {
+const normalized = window.ElvinLeadImport.normalizePhone(number);
+return { label, display: normalized || number, invalid: !normalized };
+};
+if (lead.company_number) phones.push(makePhonePreview("Company Number", lead.company_number));
+String(lead.owner_number || "").split(/[,;|\/\n]+/).map(v => v.trim()).filter(Boolean).forEach((number, i) => phones.push(makePhonePreview("Owner Number " + (i + 1), number)));
+const fields = [
+["Industry", lead.industry], ["Location", lead.location], ["Email", lead.email],
+["Website", lead.website], ["LinkedIn", lead.linkedin_url], ["Status", lead.lead_status]
+].filter(([, value]) => value);
+return `
+<article class="import-sample-card">
+  <div class="import-sample-top">
+    <div>
+      <div class="import-sample-index">Preview lead ${index + 1}</div>
+      <div class="import-sample-name">${esc(lead.company_name || "Company not provided")}</div>
+      ${lead.contact_name ? '<div class="import-sample-contact">' + esc(lead.contact_name) + '</div>' : ''}
+    </div>
+    <span class="pill ok">Ready</span>
+  </div>
+  <div class="import-sample-phones">${phones.map(phone => '<div class="import-sample-phone' + (phone.invalid ? ' invalid' : '') + '"><span>' + esc(phone.label) + (phone.invalid ? ' · Invalid format' : '') + '</span><strong>' + esc(phone.display) + '</strong></div>').join("")}</div>
+  ${fields.length ? '<div class="import-sample-fields">' + fields.map(([label, value]) => '<span><b>' + esc(label) + ':</b> ' + esc(value) + '</span>').join("") + '</div>' : ''}
+</article>`;
+}
+
+function clearPastedPreview(message = "Copy cells from your sheet with headers, then paste above.") {
+state.importPreview = null;
+$("pastePreviewContent").hidden = true;
+$("pastePreviewEmpty").hidden = false;
+$("pastePreviewBadge").textContent = "Not ready";
+$("pastePreviewBadge").className = "pill";
+$("pastePreviewStats").innerHTML = "";
+$("pastePreviewSamples").innerHTML = "";
+$("pastePreviewWarnings").innerHTML = "";
+$("pasteConfirmNote").textContent = "Only the leads shown as ready will be added to your assigned Sheet tab.";
+$("confirmPasteLeadsBtn").disabled = true;
+$("confirmPasteLeadsBtn").textContent = "Confirm & Import";
+$("pasteLeadsStatus").textContent = message;
+}
+
+function sortPastedLeads() {
+if (state.importBusy) return;
+try {
+const preview = window.ElvinLeadImport.parsePastedLeads($("pasteLeadsBox").value);
+if (preview.rows.length > 500) throw new Error("This import has " + preview.rows.length + " ready leads. Import up to 500 at a time.");
+state.importPreview = preview;
+$("pastePreviewEmpty").hidden = true;
+$("pastePreviewContent").hidden = false;
+$("pastePreviewBadge").textContent = "Preview ready";
+$("pastePreviewBadge").className = "pill ok";
+$("pastePreviewStats").innerHTML = [
+["Ready", preview.readyRows],
+["Skipped · no valid phone", preview.skippedNoPhone],
+["Blank rows", preview.blankRows]
+].map(([label, value]) => '<div class="import-preview-stat"><span>' + esc(label) + '</span><strong>' + Number(value || 0) + '</strong></div>').join("");
+$("pastePreviewSamples").innerHTML = preview.rows.slice(0, 2).map(importSampleMarkup).join("");
+const warnings = [];
+if (preview.skippedNoPhone) warnings.push(preview.skippedNoPhone + " row(s) were skipped because none of their numbers can be dialled by the current system.");
+if (preview.invalidPhoneCount) warnings.push(preview.invalidPhoneCount + " phone line(s) have an invalid format; they will appear disabled in the dialer.");
+if (preview.blankRows) warnings.push(preview.blankRows + " blank row(s) were ignored.");
+if (preview.unmappedHeaders.length) warnings.push("Additional columns will be preserved in your Sheet but will not appear as dialer fields: " + preview.unmappedHeaders.join(", ") + ".");
+$("pastePreviewWarnings").textContent = warnings.join(" ");
+$("pasteConfirmNote").textContent = preview.readyRows + " leads will be appended to " + (state.userProfile?.sheetName || "your assigned Sheet tab") + ". Existing rows will not be replaced.";
+$("confirmPasteLeadsBtn").disabled = false;
+$("confirmPasteLeadsBtn").textContent = "Confirm & Import " + preview.readyRows + " Leads";
+$("pasteLeadsStatus").textContent = preview.readyRows + " leads mapped successfully. Review the sample previews, then confirm.";
+} catch (error) {
+clearPastedPreview(error.message || "Could not read the pasted spreadsheet. Check that the header row is included.");
+$("pastePreviewBadge").textContent = "Check paste";
+$("pastePreviewBadge").className = "pill warn";
+}
+}
+
+async function confirmPastedLeads() {
+if (state.importBusy || !state.importPreview) return;
+if (state.callStarted || state.callEnded || state.busy || state.notesDirty || state.contactDirty) {
+toast("Finish the current call and save lead edits before importing.");
+return;
+}
+const preview = state.importPreview;
+const button = $("confirmPasteLeadsBtn");
+state.importBusy = true;
+button.disabled = true;
+button.textContent = "Adding leads to your Sheet…";
+$("pasteLeadsStatus").textContent = "Writing to " + (state.userProfile?.sheetName || "your assigned Sheet tab") + " and importing the rows.";
+try {
+const result = await serverCall("smartDialerAppendPastedLeads", {
+batchId: preview.batchId,
+rows: preview.rows,
+});
+if (!result || !result.success) throw new Error("The Sheet import was not confirmed.");
+const previousMode = state.queueMode;
+state.queueMode = "new";
+state.skippedRows = [];
+const queueLoaded = await loadState(0);
+if (!queueLoaded) {
+state.queueMode = previousMode;
+updateButtons();
+throw new Error("The leads were added to your Sheet, but the dashboard queue could not refresh. You can retry this same preview safely.");
+}
+state.importPreview = null;
+$("pasteLeadsBox").value = "";
+clearPastedPreview("Import completed. Your new leads are now in the assigned Sheet and dialing queue.");
+state.importBusy = false;
+showView("dialer");
+const fresh = Number(result.imported) || 0;
+const seen = Number(result.skippedExisting) || 0;
+toast(fresh
+? fresh + " new lead" + (fresh === 1 ? "" : "s") + " imported into " + result.sheetName + "."
+: seen ? "This batch was already added. The dialing queue is up to date."
+: "Import completed. The dialing queue is up to date.");
+} catch (error) {
+button.disabled = false;
+button.textContent = "Confirm & Import " + preview.readyRows + " Leads";
+$("pasteLeadsStatus").textContent = "Import was not confirmed: " + (error.message || "Please try again.");
+toast(error.message || "Could not import the pasted leads.");
+} finally {
+state.importBusy = false;
+}
+}
+
 async function populateProfiles() {
 const select = $("loginUser");
 if (select.options.length) return;
@@ -1628,12 +1764,21 @@ state.callerIds = [];
 state.selectedCallerId = '';
 state.callerIdsLoading = true;
 state.pendingDisposition = '';
+state.importPreview = null;
+state.importBusy = false;
+$('pasteLeadsBox').value = '';
+$('pastePreviewContent').hidden = true;
+$('pastePreviewEmpty').hidden = false;
+$('pastePreviewBadge').textContent = 'Not ready';
+$('pastePreviewBadge').className = 'pill';
+$('pasteLeadsStatus').textContent = 'Copy cells from your sheet with headers, then paste above.';
 $('loginScreen').hidden = true;
 $('app').style.display = 'flex';
 window.scrollTo(0, 0);
 $('activeUserName').textContent = profile.name || 'User';
 $('activeUserRole').textContent = profile.roleLabel || 'Team member';
 $('activeSheetName').textContent = profile.sheetName || 'Assigned list';
+$('pasteDestinationName').textContent = profile.sheetName || 'Assigned list';
 $('userChipName').textContent = profile.name || 'User';
 $('menuUserName').textContent = profile.name || '';
 $('userInitials').textContent = initials(profile.name);
@@ -1744,6 +1889,16 @@ if (document.visibilityState === "visible" && state.userProfile && !state.busy &
 loadCallerIds();
 void refreshQueueAutomatically();
 }
+});
+$("sortPasteLeadsBtn").addEventListener("click", sortPastedLeads);
+$("confirmPasteLeadsBtn").addEventListener("click", confirmPastedLeads);
+$("clearPasteLeadsBtn").addEventListener("click", () => {
+if (state.importBusy) return;
+$("pasteLeadsBox").value = "";
+clearPastedPreview();
+});
+$("pasteLeadsBox").addEventListener("input", () => {
+if (state.importPreview && !state.importBusy) clearPastedPreview("Paste changed. Press Sort & Preview to review the updated rows.");
 });
 $("importLeadsBtn").addEventListener("click", importMyLeads);
 window.ElvinApp = { toast, esc, isSupervisor, revealIn, state };

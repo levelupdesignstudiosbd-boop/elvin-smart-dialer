@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COLUMNS, ID_HEADER, a1, canonicalHeader, colLetter, leadCells, parseSheetRow, phoneColorRuns, runImport, runPush, runs } from '../supabase/functions/_shared/sheets.js';
+import { COLUMNS, ID_HEADER, a1, appendPastedRowsToTab, canonicalHeader, canonicalizeHeaders, colLetter, leadCells, parseSheetRow, phoneColorRuns, runImport, runPush, runs } from '../supabase/functions/_shared/sheets.js';
 
 // ---- in-memory stand-ins for Google Sheets and the database
 const colIndex = (L) => [...L].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
@@ -98,11 +98,33 @@ test('headers: aliases and case/space tolerance', () => {
   assert.equal(canonicalHeader('lead id'), ID_HEADER);
   assert.equal(canonicalHeader('Job Title'), 'Job Title');
 });
+test('header aliases recognise common lead-list names and separate repeated phone columns', () => {
+  assert.equal(canonicalHeader('Company'), 'Company Name');
+  assert.equal(canonicalHeader('Comapny Name'), 'Company Name');
+  assert.equal(canonicalHeader('Apollo Number'), 'Owner Number');
+  assert.equal(canonicalHeader('Follow Up Date'), 'Next Follow-up');
+  assert.equal(canonicalHeader('Linkdin'), 'LinkedIn URL');
+  assert.equal(canonicalHeader('Last Dialed'), 'Last Dialed');
+  assert.deepEqual(
+    canonicalizeHeaders(['Company', 'Phone', 'Phone', 'Owner Number']),
+    ['Company Name', 'Company Number', 'Owner Number', 'Owner Number'],
+  );
+});
+
 test('colLetter / a1 / runs', () => {
   assert.deepEqual([1, 26, 27, 52, 53].map(colLetter), ['A', 'Z', 'AA', 'AZ', 'BA']);
   assert.equal(a1("Ali's Tab", 'A1'), "'Ali''s Tab'!A1");
   assert.deepEqual(runs([5, 0, 1, 2, 7, 8]), [[0, 2], [5, 5], [7, 8]]);
 });
+test('parseSheetRow combines City and State into the dashboard Location field', () => {
+  const parsed = parseSheetRow(
+    ['Company', 'City', 'State', 'Phone', 'Lead ID'],
+    ['Acme', 'Austin', 'TX', '727-555-0101', '123e4567-e89b-42d3-a456-426614174000'],
+  );
+  assert.equal(parsed.fields.location, 'Austin, TX');
+  assert.equal(parsed.id, '123e4567-e89b-42d3-a456-426614174000');
+});
+
 test('parseSheetRow converts types and tolerates junk', () => {
   const headers = [...HEADERS, ID_HEADER];
   const { fields, id } = parseSheetRow(headers, row({ 'Company Name': ' Acme ', Attempts: 'x', 'Last Dialed': 'not a date', 'Phone Number Colors': '[1]' }).concat('abc'));
@@ -112,6 +134,13 @@ test('parseSheetRow converts types and tolerates junk', () => {
 test('leadCells only touches columns we own', () => {
   const cells = leadCells(['Note', 'My Own Column', 'Lead Status'], { note: 'n', lead_status: 's' });
   assert.deepEqual([...cells].sort((a, b) => a[0] - b[0]), [[0, 'n'], [2, 's']]);
+});
+test('leadCells splits dashboard Location back into City and State columns on Sheet push', () => {
+  const cells = leadCells(['Company', 'City', 'State', 'Phone', 'Lead ID'], {
+    company_name: 'Acme', location: 'Austin, TX', company_number: '727-555-0101',
+  });
+  assert.equal(cells.get(1), 'Austin');
+  assert.equal(cells.get(2), 'TX');
 });
 
 test('phoneColorRuns colours every matching number separately inside a Sheet cell', () => {
@@ -125,6 +154,132 @@ test('phoneColorRuns colours every matching number separately inside a Sheet cel
     { startIndex: 14, format: { foregroundColor: { red: 37 / 255, green: 99 / 255, blue: 235 / 255 } } },
   ]);
   assert.deepEqual(phoneColorRuns('202-555-0102', {}), [], 'clearing a colour removes rich-text runs');
+});
+
+// ---- paste import
+test('paste append preserves custom columns, maps assigned-tab aliases, and is retry-safe', async () => {
+  const tabs = { Arslan: [['Company', 'Phone', 'Owner Number', 'Owner Name', 'Original Source'], ['Existing', '202-555-0199', '', 'Old Owner', 'Keep me']] };
+  const google = asGoogle(tabs);
+  const lead = {
+    id: '123e4567-e89b-42d3-a456-426614174000',
+    company_name: 'Acme Studio',
+    company_number: '727-555-0101',
+    owner_number: '727-555-0102, 727-555-0103',
+    contact_name: 'Jordan Lee',
+    email: 'jordan@example.com',
+    last_dialed: '2026-12-31T10:00:00.000Z',
+    custom_fields: { Source: 'Apollo', 'Last Contacted': '2026-12-20' },
+  };
+  const first = await appendPastedRowsToTab({ google, sheetName: 'Arslan', rows: [lead] });
+  assert.equal(first.appended, 1);
+  assert.equal(first.skippedExisting, 0);
+  assert.equal(tabs.Arslan[0][0], 'Company', 'the existing Company header is kept');
+  assert.equal(tabs.Arslan[0][4], 'Original Source', 'team custom columns are kept');
+  const header = tabs.Arslan[0];
+  const row = tabs.Arslan.find((candidate) => candidate[header.indexOf(ID_HEADER)] === lead.id);
+  assert.equal(row[header.indexOf('Company')], 'Acme Studio');
+  assert.equal(row[header.indexOf('Phone')], '727-555-0101');
+  assert.equal(row[header.indexOf('Owner Number')], '727-555-0102, 727-555-0103');
+  assert.equal(row[header.indexOf('Owner Name')], 'Jordan Lee');
+  assert.equal(row[header.indexOf('Name')], 'Jordan Lee');
+  assert.equal(row[header.indexOf('Source')], 'Apollo');
+  assert.equal(row[header.indexOf('Last Contacted')], '2026-12-20');
+
+  const db = fakeDb();
+  const imported = await runImport({ db, google, tabs: ['Arslan'] });
+  assert.equal(imported.Arslan.imported, 2, 'the existing row and appended row are both present in the tab');
+  const importedLead = db.leads.find((item) => item.company_name === 'Acme Studio');
+  assert.ok(importedLead);
+  assert.equal(importedLead.company_number, '727-555-0101');
+  assert.equal(importedLead.owner_number, '727-555-0102, 727-555-0103');
+  assert.equal(importedLead.last_dialed, '2026-12-31T10:00:00.000Z');
+
+  const retry = await appendPastedRowsToTab({ google, sheetName: 'Arslan', rows: [lead] });
+  assert.equal(retry.appended, 0);
+  assert.equal(retry.skippedExisting, 1);
+});
+
+test('paste append and import preserve separate Number 1 / Number 2 / Number 3 owner columns', async () => {
+  const tabs = { Saif: [['Company', 'Phone', 'Number 1', 'Number 2', 'Number 3'], ['Existing', '202-555-0100', '', '', '']] };
+  const google = asGoogle(tabs);
+  const lead = {
+    id: '423e4567-e89b-42d3-a456-426614174000',
+    company_name: 'Acme',
+    company_number: '727-555-0101',
+    owner_number: '727-555-0102, 727-555-0103, 727-555-0104',
+  };
+  await appendPastedRowsToTab({ google, sheetName: 'Saif', rows: [lead] });
+  const header = tabs.Saif[0];
+  const row = tabs.Saif.find((candidate) => candidate[header.indexOf(ID_HEADER)] === lead.id);
+  assert.equal(row[header.indexOf('Number 1')], '727-555-0102');
+  assert.equal(row[header.indexOf('Number 2')], '727-555-0103');
+  assert.equal(row[header.indexOf('Number 3')], '727-555-0104');
+
+  const db = fakeDb();
+  await runImport({ db, google, tabs: ['Saif'] });
+  const importedLead = db.leads.find((item) => item.company_name === 'Acme');
+  assert.equal(importedLead.owner_number, lead.owner_number);
+
+  const pushed = leadCells(header, { company_name: 'Acme', company_number: '727-555-0101', owner_number: lead.owner_number });
+  assert.equal(pushed.get(header.indexOf('Number 1')), '727-555-0102');
+  assert.equal(pushed.get(header.indexOf('Number 2')), '727-555-0103');
+  assert.equal(pushed.get(header.indexOf('Number 3')), '727-555-0104');
+});
+
+test('paste append maps secondary values into existing duplicate header columns', async () => {
+  const tabs = { Mahnoor: [['Company', 'Phone', 'Email', 'Email'], ['Existing', '202-555-0100', '', '']] };
+  const google = asGoogle(tabs);
+  const lead = {
+    id: '323e4567-e89b-42d3-a456-426614174000',
+    company_name: 'Acme',
+    company_number: '727-555-0101',
+    email: 'primary@example.com',
+    custom_fields: { 'Email (2)': 'secondary@example.com' },
+  };
+  await appendPastedRowsToTab({ google, sheetName: 'Mahnoor', rows: [lead] });
+  const headers = tabs.Mahnoor[0];
+  const row = tabs.Mahnoor.find((candidate) => candidate[headers.indexOf(ID_HEADER)] === lead.id);
+  const emailColumns = headers.map((header, index) => header === 'Email' ? index : -1).filter((index) => index >= 0);
+  assert.equal(emailColumns.length, 2, 'existing duplicate email headers are reused');
+  assert.equal(row[emailColumns[0]], 'primary@example.com');
+  assert.equal(row[emailColumns[1]], 'secondary@example.com');
+  assert.equal(headers.includes('Email (2)'), false, 'no unnecessary extra column is created');
+});
+
+test('paste append keeps separate City and State columns while importing a combined Location', async () => {
+  const tabs = { Ali: [['Company', 'City', 'State', 'Phone'], ['Existing', 'Orlando', 'FL', '202-555-0199']] };
+  const google = asGoogle(tabs);
+  const lead = {
+    id: '223e4567-e89b-42d3-a456-426614174000',
+    company_name: 'Austin Studio',
+    location: 'Austin, TX',
+    company_number: '727-555-0111',
+    custom_fields: { City: 'Austin', State: 'TX' },
+  };
+  await appendPastedRowsToTab({ google, sheetName: 'Ali', rows: [lead] });
+  const header = tabs.Ali[0];
+  const row = tabs.Ali.find((candidate) => candidate[header.indexOf(ID_HEADER)] === lead.id);
+  assert.equal(row[header.indexOf('City')], 'Austin');
+  assert.equal(row[header.indexOf('State')], 'TX');
+
+  const db = fakeDb();
+  await runImport({ db, google, tabs: ['Ali'] });
+  const importedLead = db.leads.find((item) => item.company_name === 'Austin Studio');
+  assert.equal(importedLead.location, 'Austin, TX');
+});
+
+test('paste append rejects invalid rows and unknown assigned tabs without modifying a sheet', async () => {
+  const tabs = { Arslan: [...workbook().Arslan] };
+  const google = asGoogle(tabs);
+  await assert.rejects(
+    appendPastedRowsToTab({ google, sheetName: 'Arslan', rows: [{ id: 'not-a-uuid', company_name: 'Bad', company_number: '202-555-0199' }] }),
+    /valid import batch ID/,
+  );
+  await assert.rejects(
+    appendPastedRowsToTab({ google, sheetName: 'Missing', rows: [{ id: '123e4567-e89b-42d3-a456-426614174000', company_number: '202-555-0199' }] }),
+    /not found/,
+  );
+  assert.equal(google.calls.appends, 0);
 });
 
 // ---- import

@@ -44,6 +44,7 @@
       <div class="brand"><span class="logo">E</span><span>Elvin</span></div>
       <nav class="tabs" role="tablist" aria-label="Sections">
         <button class="tab" id="tabDialer" role="tab" aria-selected="true" aria-controls="view-dialer" data-view="dialer" type="button">Dialer</button>
+        <button class="tab" id="tabImportLeads" role="tab" aria-selected="false" aria-controls="view-import-leads" data-view="import-leads" type="button">Import Leads</button>
         <button class="tab" id="tabSupervisor" role="tab" aria-selected="false" aria-controls="view-supervisor" data-view="supervisor" type="button" hidden>Supervisor</button>
       </nav>
       <span class="sep"></span>
@@ -59,9 +60,10 @@
 
   <div class="menu" id="mobileMenu" aria-hidden="true">
     <div class="menu-item" data-i="0"><button type="button" data-view="dialer">Dialer <small>Queue &amp; calls</small></button></div>
-    <div class="menu-item" data-i="1" id="menuSupervisorItem" hidden><button type="button" data-view="supervisor">Supervisor <small>Caller IDs &amp; backup</small></button></div>
-    <div class="menu-item" data-i="2"><button type="button" id="menuThemeBtn">Theme <small>Day / night</small></button></div>
-    <div class="menu-item" data-i="3"><button type="button" id="menuLogoutBtn">Log out <small id="menuUserName"></small></button></div>
+    <div class="menu-item" data-i="1"><button type="button" data-view="import-leads">Import Leads <small>Paste a sheet range</small></button></div>
+    <div class="menu-item" data-i="2" id="menuSupervisorItem" hidden><button type="button" data-view="supervisor">Supervisor <small>Caller IDs &amp; backup</small></button></div>
+    <div class="menu-item" data-i="3"><button type="button" id="menuThemeBtn">Theme <small>Day / night</small></button></div>
+    <div class="menu-item" data-i="4"><button type="button" id="menuLogoutBtn">Log out <small id="menuUserName"></small></button></div>
   </div>
 
   <main class="views">
@@ -145,6 +147,57 @@
       </div>
     </section>
 
+    <!-- ---------- IMPORT LEADS ---------- -->
+    <section class="view import-view" id="view-import-leads" role="tabpanel" aria-labelledby="tabImportLeads" hidden>
+      <div class="sup-head import-page-head">
+        <div>
+          <span class="eyebrow">Smart import</span>
+          <h2>Import Leads</h2>
+          <p>Copy the full range from any spreadsheet, including its header row, and paste it here. No file download or upload is needed.</p>
+        </div>
+        <span class="pill import-destination-pill">Destination: <strong id="pasteDestinationName">–</strong></span>
+      </div>
+
+      <div class="import-workspace">
+        <div class="bezel">
+          <section class="bezel-core panel import-paste-panel">
+            <div class="panel-head">
+              <h3 class="panel-title">1. Paste your spreadsheet</h3>
+              <span class="small">Headers required</span>
+            </div>
+            <textarea id="pasteLeadsBox" class="paste-leads-box" spellcheck="false" placeholder="Company Name&#9;Phone&#9;Apollo Number&#9;Email&#10;Acme Studio&#9;727-555-0101&#9;727-555-0102&#9;hello@example.com"></textarea>
+            <div class="import-paste-actions">
+              <button class="btn sm" id="clearPasteLeadsBtn" type="button">Clear</button>
+              <button class="btn btn-ink" id="sortPasteLeadsBtn" type="button"><svg class="icon"><use href="icons.svg#i-arrows-clockwise"/></svg>Sort &amp; Preview</button>
+            </div>
+            <div class="small import-paste-status" id="pasteLeadsStatus" role="status" aria-live="polite">Copy cells from your sheet with headers, then paste above.</div>
+          </section>
+        </div>
+
+        <div class="bezel import-preview-bezel">
+          <section class="bezel-core panel import-preview-panel">
+            <div class="panel-head">
+              <h3 class="panel-title">2. Preview before import</h3>
+              <span class="pill" id="pastePreviewBadge">Not ready</span>
+            </div>
+            <div id="pastePreviewEmpty" class="import-preview-empty">
+              <strong>Your formatted preview will appear here.</strong>
+              <span>Press Sort &amp; Preview after pasting your rows.</span>
+            </div>
+            <div id="pastePreviewContent" hidden>
+              <div class="import-preview-stats" id="pastePreviewStats"></div>
+              <div class="import-preview-samples" id="pastePreviewSamples"></div>
+              <div class="import-preview-warnings" id="pastePreviewWarnings"></div>
+              <div class="import-confirm-row">
+                <span class="small" id="pasteConfirmNote">Only the leads shown as ready will be added to your assigned Sheet tab.</span>
+                <button class="btn btn-go" id="confirmPasteLeadsBtn" type="button" disabled>Confirm &amp; Import</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
     <!-- ---------- SUPERVISOR ---------- -->
     <section class="view" id="view-supervisor" role="tabpanel" aria-labelledby="tabSupervisor" hidden>
       <div class="sup-head">
@@ -210,6 +263,7 @@
 <script src="config.js"></script>
 <script src="vendor/supabase.js"></script>
 <script src="js/api.js"></script>
+<script src="js/lead-import.js"></script>
 <script src="js/app.js"></script>
 <script src="js/supervisor.js"></script>
 </body>
