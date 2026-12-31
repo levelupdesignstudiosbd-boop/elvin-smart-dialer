@@ -30,6 +30,19 @@ const PHONE_COLOR_RGB = {
 };
 
 function phoneDigits(value) { return String(value ?? '').replace(/\D/g, ''); }
+function splitPhoneValues(value) {
+  return String(value ?? '').split(/[,;|/\n]+/).map((item) => item.trim()).filter(Boolean);
+}
+function uniquePhoneValues(values) {
+  const seen = new Set();
+  return values.filter((value) => {
+    const digits = phoneDigits(value);
+    const key = digits.length === 10 ? `1${digits}` : digits;
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 function phoneColorLookupKeys(value) {
   const digits = phoneDigits(value);
   if (!digits) return [];
@@ -72,18 +85,50 @@ export function phoneColorRuns(value, phoneColors = {}) {
 }
 
 const ALIASES = {
-  'phone number': 'Company Number', phone: 'Company Number', 'company phone': 'Company Number',
-  'company phone number': 'Company Number', 'company number(s)': 'Company Number',
-  'owner number(s)': 'Owner Number', 'owner numbers': 'Owner Number',
-  'owner phone': 'Owner Number', 'owner phone number': 'Owner Number', 'owner phone numbers': 'Owner Number',
-  'contact name': 'Name', 'contact email': 'Email', 'email address': 'Email',
-  'website url': 'Website', status: 'Lead Status', notes: 'Note', city: 'Location',
-  'web site': 'Website', linkedin: 'LinkedIn URL', 'person on call': 'Person On call',
+  // Company identity and company-level phone numbers.
+  company: 'Company Name', 'comapny name': 'Company Name', comapny: 'Company Name',
+  'company/channel': 'Company Name', 'company/channel name': 'Company Name', 'channel name': 'Company Name',
+  number: 'Company Number', phone: 'Company Number', 'phone number': 'Company Number',
+  'phone numbers': 'Company Number', 'ph: number': 'Company Number', 'company phone': 'Company Number', 'company phone number': 'Company Number',
+  'company number(s)': 'Company Number', 'company phone numbers': 'Company Number',
+  // Owner / contact phone numbers.
+  'owner number(s)': 'Owner Number', 'owner numbers': 'Owner Number', 'owner phone': 'Owner Number',
+  'owner phone number': 'Owner Number', 'owner phone numbers': 'Owner Number', 'apollo number': 'Owner Number',
+  'contact out number': 'Owner Number', mobile: 'Owner Number', 'p1 phones': 'Owner Number',
+  'p2 phones': 'Owner Number', 'p3 phones': 'Owner Number', 'number 1': 'Owner Number',
+  'number 2': 'Owner Number', 'number 3': 'Owner Number', 'phone 2': 'Owner Number', 'phone 3': 'Owner Number',
+  // Contact, CRM and web fields.
+  'contact name': 'Name',
+  'contact email': 'Email', 'email address': 'Email', emails: 'Email',
+  'email 1': 'Email', 'email 2': 'Email', 'email 3': 'Email', 'email 4': 'Email',
+  'p1 emails': 'Email', 'p2 emails': 'Email', 'p3 emails': 'Email',
+  'website url': 'Website', 'web site': 'Website', wesbite: 'Website', url: 'Website', link: 'Website',
+  status: 'Lead Status', notes: 'Note', comments: 'Note', 'followup comment': 'Note',
+  city: 'Location', state: 'Location', linkedin: 'LinkedIn URL', linkdin: 'LinkedIn URL',
+  'linkdin url': 'LinkedIn URL', 'linked in': 'LinkedIn URL',
+  'person on call': 'Person On call', 'person on-call': 'Person On call',
+  'follow up': 'Next Follow-up', 'follow up date': 'Next Follow-up',
+  followup: 'Next Follow-up', 'followup date': 'Next Follow-up', 'follow-up date': 'Next Follow-up',
+  'next follow up': 'Next Follow-up',
 };
 const norm = (h) => String(h ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 const BY_NORM = new Map([...COLUMNS.map((c) => c[0]), ID_HEADER].map((h) => [norm(h), h]));
 
 export const canonicalHeader = (h) => ALIASES[norm(h)] || BY_NORM.get(norm(h)) || String(h ?? '').trim();
+
+// When a source tab has more than one generic phone column, use the first as the
+// company line and retain subsequent phone columns as owner/contact lines.
+export function canonicalizeHeaders(rawHeaders) {
+  const raw = rawHeaders.map((h) => String(h ?? '').trim());
+  const mapped = raw.map(canonicalHeader);
+  const companyIndexes = mapped.map((h, i) => h === 'Company Number' ? i : -1).filter((i) => i >= 0);
+  const explicitCompany = raw.findIndex((h) => ['company number', 'company number(s)', 'company phone', 'company phone number', 'company phone numbers'].includes(norm(h)));
+  const primaryCompany = explicitCompany >= 0 ? explicitCompany : companyIndexes[0];
+  for (const i of companyIndexes) {
+    if (i !== primaryCompany) mapped[i] = 'Owner Number';
+  }
+  return mapped;
+}
 export const colLetter = (n) => { let s = ''; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
 export const a1 = (tab, range) => `'${String(tab).replace(/'/g, "''")}'!${range}`;
 const isUuid = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''));
@@ -99,12 +144,38 @@ function parseCell(kind, raw) {
 /** One Sheet row -> leads columns (+ the Lead ID cell). Unknown columns are ignored. */
 export function parseSheetRow(headers, row) {
   const fields = {};
+  const raw = headers.map((header) => String(header ?? '').trim());
+  const mapped = canonicalizeHeaders(raw);
   for (const [header, column, kind] of COLUMNS) {
-    const i = headers.indexOf(header);
+    if (header === 'Location' || header === 'Company Number' || header === 'Owner Number') continue;
+    const i = mapped.indexOf(header);
     // A column removed from the Sheet is not an instruction to erase its database value.
     if (i >= 0) fields[column] = parseCell(kind, row[i]);
   }
-  const idAt = headers.indexOf(ID_HEADER);
+  const companyPhoneIndex = mapped.indexOf('Company Number');
+  if (companyPhoneIndex >= 0) fields.company_number = parseCell('', row[companyPhoneIndex]);
+  const ownerPhoneIndexes = mapped.map((header, index) => header === 'Owner Number' ? index : -1).filter((index) => index >= 0);
+  if (ownerPhoneIndexes.length) {
+    fields.owner_number = uniquePhoneValues(ownerPhoneIndexes.flatMap((index) => splitPhoneValues(row[index]))).join(', ');
+  }
+
+  const explicitLocation = raw.findIndex((header) => norm(header) === 'location');
+  const cityIndex = raw.findIndex((header) => norm(header) === 'city');
+  const stateIndex = raw.findIndex((header) => norm(header) === 'state');
+  if (explicitLocation >= 0) {
+    fields.location = parseCell('', row[explicitLocation]);
+  } else if (cityIndex >= 0 || stateIndex >= 0) {
+    fields.location = [cityIndex, stateIndex]
+      .filter((index) => index >= 0)
+      .map((index) => String(row[index] ?? '').trim())
+      .filter(Boolean)
+      .join(', ');
+  } else {
+    const locationIndex = mapped.indexOf('Location');
+    if (locationIndex >= 0) fields.location = parseCell('', row[locationIndex]);
+  }
+
+  const idAt = mapped.indexOf(ID_HEADER);
   return { fields, id: idAt >= 0 ? String(row[idAt] ?? '').trim() : '' };
 }
 
@@ -188,11 +259,34 @@ function identityScore(fields, lead) {
   return !leftHasIdentifier && !rightHasIdentifier ? 1 : 0;
 }
 /** Cells we own on one lead: Map(column index -> value). Columns the team added themselves are never touched. */
-export function leadCells(headers, lead) {
+export function leadCells(sourceHeaders, lead) {
   const cells = new Map();
+  const raw = sourceHeaders.map((header) => String(header ?? '').trim());
+  const headers = canonicalizeHeaders(raw);
   for (const [header, column, kind] of COLUMNS) {
+    if (header === 'Location' || header === 'Owner Number') continue;
     const i = headers.indexOf(header);
     if (i >= 0) cells.set(i, cellValue(kind, lead[column]));
+  }
+  const ownerPhoneIndexes = headers.map((header, index) => header === 'Owner Number' ? index : -1).filter((index) => index >= 0);
+  if (ownerPhoneIndexes.length) {
+    const ownerPhones = splitPhoneValues(lead.owner_number);
+    if (ownerPhoneIndexes.length === 1) cells.set(ownerPhoneIndexes[0], ownerPhones.join(', '));
+    else ownerPhoneIndexes.forEach((index, phoneIndex) => cells.set(index, ownerPhones[phoneIndex] || ''));
+  }
+
+  const explicitLocation = raw.findIndex((header) => norm(header) === 'location');
+  const cityIndex = raw.findIndex((header) => norm(header) === 'city');
+  const stateIndex = raw.findIndex((header) => norm(header) === 'state');
+  if (explicitLocation >= 0) {
+    cells.set(explicitLocation, cellValue('', lead.location));
+  } else if (cityIndex >= 0 || stateIndex >= 0) {
+    const parts = String(lead.location ?? '').split(',').map((part) => part.trim());
+    if (cityIndex >= 0) cells.set(cityIndex, parts[0] || '');
+    if (stateIndex >= 0) cells.set(stateIndex, parts.slice(1).join(', '));
+  } else {
+    const locationIndex = headers.indexOf('Location');
+    if (locationIndex >= 0) cells.set(locationIndex, cellValue('', lead.location));
   }
   return cells;
 }
@@ -301,7 +395,8 @@ export async function runImport({ db, google, tabs }) {
   for (const tab of tabs) {
     if (!existingTabs.has(tab)) { summary[tab] = { error: 'Tab not found in the spreadsheet.' }; continue; }
     const values = await google.read(tab);
-    const headers = (values[0] || []).map(canonicalHeader);
+    const rawHeaders = (values[0] || []).map((header) => String(header ?? '').trim());
+    const headers = canonicalizeHeaders(rawHeaders);
     if (!headers.includes('Company Number') && !headers.includes('Company Name')) {
       summary[tab] = { error: 'Header row not recognised (row 1 needs Company Name / Company Number).' };
       continue;
@@ -312,6 +407,7 @@ export async function runImport({ db, google, tabs }) {
     if (idCol < 0) {
       idCol = headers.length;
       headers.push(ID_HEADER);
+      rawHeaders.push(ID_HEADER);
       addedIdColumn = true;
       await google.writeCells([{ range: a1(tab, `${colLetter(idCol + 1)}1`), values: [[ID_HEADER]] }]);
     }
@@ -332,7 +428,7 @@ export async function runImport({ db, google, tabs }) {
     let matched = 0;
 
     for (const row of values.slice(1)) {
-      const parsed = parseSheetRow(headers, row);
+      const parsed = parseSheetRow(rawHeaders, row);
       const fields = parsed.fields;
       const originalId = parsed.id;
       const blank = !fields.company_name && !fields.company_number && !fields.owner_number &&
@@ -405,6 +501,125 @@ export async function runImport({ db, google, tabs }) {
   }
   return summary;
 }
+
+/**
+ * Append already-normalized clipboard leads to one authenticated profile's assigned tab.
+ * The caller supplies deterministic Lead IDs so retrying the same batch is idempotent.
+ * Existing columns and team-added data are preserved; missing populated fields are added at the right.
+ */
+export async function appendPastedRowsToTab({ google, sheetName, rows }) {
+  if (!String(sheetName || '').trim()) throw new Error('Your account does not have an assigned Sheet tab.');
+  if (!Array.isArray(rows) || !rows.length || rows.length > 500) throw new Error('Import must contain between 1 and 500 leads.');
+  const ids = new Set();
+  for (const lead of rows) {
+    if (!lead || !isUuid(lead.id)) throw new Error('A valid import batch ID is required. Please sort the pasted data again.');
+    if (ids.has(lead.id)) throw new Error('The import contains duplicate row IDs. Please sort the pasted data again.');
+    ids.add(lead.id);
+    if (!String(lead.company_number || '').trim() && !String(lead.owner_number || '').trim()) {
+      throw new Error('Every imported lead must have at least one phone number.');
+    }
+  }
+
+  const meta = await google.tabs();
+  if (!meta.tabs.includes(sheetName)) throw new Error(`Your assigned Sheet tab "${sheetName}" was not found.`);
+  let values = await google.read(sheetName);
+  if (!values.length || !(values[0] || []).some((v) => String(v ?? '').trim())) {
+    throw new Error(`The header row in "${sheetName}" is empty. Ask your supervisor to check the Sheet tab.`);
+  }
+
+  let rawHeaders = (values[0] || []).map((v) => String(v ?? '').trim());
+  let headers = canonicalizeHeaders(rawHeaders);
+  const additions = [];
+  // Keep the existing importer contract stable even when pasted rows contain owner lines only.
+  if (!headers.includes('Company Name')) additions.push('Company Name');
+  if (!headers.includes('Company Number')) additions.push('Company Number');
+  for (const [header, column] of COLUMNS) {
+    if (['Company Name', 'Company Number'].includes(header)) continue;
+    if (rows.some((lead) => String(lead[column] ?? '').trim()) && !headers.includes(header)) additions.push(header);
+  }
+  const normaliseCustom = (value) => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const customHeaderIndex = (requested) => {
+    const key = normaliseCustom(requested);
+    const exact = rawHeaders.findIndex((header) => normaliseCustom(header) === key);
+    if (exact >= 0) return exact;
+    const duplicate = String(requested).match(/^(.*) \((\d+)\)$/);
+    if (!duplicate) return -1;
+    const base = normaliseCustom(duplicate[1]);
+    const occurrence = Number(duplicate[2]);
+    const matches = rawHeaders.map((header, index) => normaliseCustom(header) === base ? index : -1).filter((index) => index >= 0);
+    return matches[occurrence - 1] ?? -1;
+  };
+  const pastedCustomHeaders = [...new Set(rows.flatMap((lead) =>
+    lead.custom_fields && typeof lead.custom_fields === 'object' ? Object.keys(lead.custom_fields) : []
+  ))];
+  const destinationHasCityOrState = rawHeaders.some((header) => ['city', 'state'].includes(normaliseCustom(header)));
+  const pendingCustomHeaderKeys = new Set();
+  for (const header of pastedCustomHeaders) {
+    const key = normaliseCustom(header);
+    if (['city', 'state'].includes(key) && !destinationHasCityOrState) continue;
+    if (key && key !== 'lead id' && customHeaderIndex(header) < 0 && !pendingCustomHeaderKeys.has(key)) {
+      additions.push(header);
+      pendingCustomHeaderKeys.add(key);
+    }
+  }
+  if (!headers.includes(ID_HEADER)) additions.push(ID_HEADER);
+  if (additions.length) {
+    const start = rawHeaders.length;
+    await google.writeCells([{
+      range: a1(sheetName, `${colLetter(start + 1)}1:${colLetter(start + additions.length)}1`),
+      values: [additions],
+    }]);
+    rawHeaders = rawHeaders.concat(additions);
+    headers = canonicalizeHeaders(rawHeaders);
+  }
+
+  const idCol = headers.indexOf(ID_HEADER);
+  const companyCol = headers.indexOf('Company Name');
+  const companyPhoneCol = headers.indexOf('Company Number');
+  const ownerPhoneCol = headers.indexOf('Owner Number');
+  if (companyCol < 0 && companyPhoneCol < 0 && ownerPhoneCol < 0) {
+    throw new Error('Your assigned Sheet tab needs a Company, Company Name, or phone-number header.');
+  }
+  // Read again after creating any missing headers, then skip Lead IDs already appended by a prior retry.
+  values = await google.read(sheetName);
+  const existingIds = new Set(values.slice(1).map((row) => String(row[idCol] ?? '').trim()).filter(Boolean));
+  const pending = rows.filter((lead) => !existingIds.has(lead.id));
+  if (!pending.length) return { appended: 0, skippedExisting: rows.length, range: '' };
+
+  const width = rawHeaders.length;
+  const output = pending.map((lead) => {
+    const row = Array(width).fill('');
+    for (const [header, column, kind] of COLUMNS) {
+      if (header === 'Owner Number') continue;
+      const explicitLocationIndex = header === 'Location'
+        ? rawHeaders.findIndex((candidate) => normaliseCustom(candidate) === 'location')
+        : -1;
+      const index = explicitLocationIndex >= 0 ? explicitLocationIndex : headers.indexOf(header);
+      if (index < 0) continue;
+      try { row[index] = cellValue(kind, lead[column]); }
+      catch { row[index] = String(lead[column] ?? ''); }
+    }
+    const ownerPhoneIndexes = headers.map((header, index) => header === 'Owner Number' ? index : -1).filter((index) => index >= 0);
+    if (ownerPhoneIndexes.length) {
+      const ownerPhones = splitPhoneValues(lead.owner_number);
+      if (ownerPhoneIndexes.length === 1) row[ownerPhoneIndexes[0]] = ownerPhones.join(', ');
+      else ownerPhoneIndexes.forEach((index, phoneIndex) => { row[index] = ownerPhones[phoneIndex] || ''; });
+    }
+    for (const [header, value] of Object.entries(lead.custom_fields || {})) {
+      const index = customHeaderIndex(header);
+      if (index >= 0 && index !== idCol) row[index] = String(value ?? '');
+    }
+    // A paste can fill an existing Owner Name column while the canonical Name
+    // column remains available to the current dialer importer.
+    const ownerNameIndex = rawHeaders.findIndex((header) => ['owner name', 'owners name'].includes(normaliseCustom(header)));
+    if (ownerNameIndex >= 0 && ownerNameIndex !== idCol && lead.contact_name) row[ownerNameIndex] = lead.contact_name;
+    row[idCol] = lead.id;
+    return row;
+  });
+  const range = await google.append(sheetName, output);
+  return { appended: pending.length, skippedExisting: rows.length - pending.length, range: range || '' };
+}
+
 export async function runPush({ db, google, maxRounds = 5, sheetName = null, includeEvents = true }) {
   if (sheetName !== null && !String(sheetName).trim()) throw new Error('A Sheet tab scope is required.');
   const out = { updated: 0, appended: 0, callEvents: 0, errors: {} };
@@ -421,23 +636,31 @@ export async function runPush({ db, google, maxRounds = 5, sheetName = null, inc
     for (const [tab, leads] of byTab) {
       if (!existing.has(tab)) { out.errors[tab] = 'Tab not found in the spreadsheet.'; continue; }
       const values = await google.read(tab);
-      const headers = (values[0] || []).map(canonicalHeader);
+      const rawHeaders = values[0] || [];
+      const headers = canonicalizeHeaders(rawHeaders);
       const idCol = headers.indexOf(ID_HEADER);
       if (idCol < 0) { out.errors[tab] = 'No "Lead ID" column yet. Run Import first; it stamps every row.'; continue; }
       const rowOf = new Map(values.slice(1).map((r, i) => [String(r[idCol] ?? '').trim(), i + 2]));
       const updates = []; const appends = []; const appendLeads = []; const formatCells = [];
       const addPhoneFormatting = (lead, rowNumber) => {
-        for (const [header, column] of [['Company Number', 'company_number'], ['Owner Number', 'owner_number']]) {
-          const col = headers.indexOf(header);
-          const value = String(lead[column] ?? '');
-          if (col < 0 || !value) continue;
-          // An empty run list deliberately clears an old colour when the user selects Clear.
-          formatCells.push({ row: rowNumber, column: col, textFormatRuns: phoneColorRuns(value, lead.phone_colors) });
+        const companyColumn = headers.indexOf('Company Number');
+        const companyValue = String(lead.company_number ?? '');
+        if (companyColumn >= 0 && companyValue) {
+          formatCells.push({ row: rowNumber, column: companyColumn, textFormatRuns: phoneColorRuns(companyValue, lead.phone_colors) });
+        }
+        const ownerColumns = headers.map((header, index) => header === 'Owner Number' ? index : -1).filter((index) => index >= 0);
+        const ownerValues = splitPhoneValues(lead.owner_number);
+        if (ownerColumns.length === 1 && ownerValues.length) {
+          formatCells.push({ row: rowNumber, column: ownerColumns[0], textFormatRuns: phoneColorRuns(ownerValues.join(', '), lead.phone_colors) });
+        } else {
+          ownerColumns.forEach((column, index) => {
+            if (ownerValues[index]) formatCells.push({ row: rowNumber, column, textFormatRuns: phoneColorRuns(ownerValues[index], lead.phone_colors) });
+          });
         }
       };
       for (const lead of leads) {
         const row = rowOf.get(lead.id);
-        const cells = leadCells(headers, lead);
+        const cells = leadCells(rawHeaders, lead);
         if (!row) {
           appends.push(headers.map((_, i) => (i === idCol ? lead.id : cells.has(i) ? cells.get(i) : '')));
           appendLeads.push(lead);

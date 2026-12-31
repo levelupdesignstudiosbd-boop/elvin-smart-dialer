@@ -3,7 +3,7 @@
 // client: identity comes from the JWT, caller-ID limits from the supervisor's assignments in the database.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { createMightyCall, extractCallId, pickCallerId } from '../_shared/mightycall.js';
-import { createGoogleSheets, runImport, runPush, supabaseSyncDb } from '../_shared/sheets.js';
+import { appendPastedRowsToTab, createGoogleSheets, runImport, runPush, supabaseSyncDb } from '../_shared/sheets.js';
 import { digitsOf, requireE164 } from '../_shared/phone.js';
 
 const env = (k: string): string => Deno.env.get(k) ?? '';
@@ -148,6 +148,62 @@ async function generateDescription(sourceText: unknown, selectedOutcome?: unknow
 
 // ---------------------------------------------------------------- actions
 
+const PASTED_FIELDS = [
+  'company_name', 'industry', 'location', 'website', 'linkedin_url', 'company_number',
+  'owner_number', 'contact_name', 'email', 'lead_status', 'person_on_call', 'description',
+  'note', 'last_dialed', 'next_follow_up', 'do_not_call',
+] as const;
+
+async function stableImportLeadId(batchId: string, rowIndex: number): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest(
+    'SHA-256', new TextEncoder().encode(`elvin-paste:${batchId}:${rowIndex}`),
+  )).slice(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function cleanPastedRows(input: unknown): Record<string, any>[] {
+  if (!Array.isArray(input) || input.length < 1 || input.length > 500) {
+    throw new HttpError(400, 'Paste between 1 and 500 leads at a time.');
+  }
+  return input.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new HttpError(400, `Lead row ${index + 1} is not valid.`);
+    }
+    const source = item as Record<string, unknown>;
+    const row: Record<string, any> = {};
+    let total = 0;
+    for (const field of PASTED_FIELDS) {
+      const value = String(source[field] ?? '').trim();
+      if (value.length > 5000) throw new HttpError(400, `Lead row ${index + 1} has a field longer than 5,000 characters.`);
+      total += value.length;
+      row[field] = value;
+    }
+    const customInput = source.custom_fields;
+    if (customInput && typeof customInput === 'object' && !Array.isArray(customInput)) {
+      const entries = Object.entries(customInput as Record<string, unknown>);
+      if (entries.length > 40) throw new HttpError(400, `Lead row ${index + 1} has too many additional columns.`);
+      const custom: Record<string, string> = {};
+      for (const [rawHeader, rawValue] of entries) {
+        const header = rawHeader.trim().replace(/[\x00-\x1f]/g, ' ').slice(0, 100);
+        if (!header || ['lead id', 'constructor', 'prototype', '__proto__'].includes(header.toLowerCase())) continue;
+        const value = String(rawValue ?? '').trim();
+        if (value.length > 5000) throw new HttpError(400, `Additional column "${header}" in row ${index + 1} is too long.`);
+        total += header.length + value.length;
+        custom[header] = value;
+      }
+      row.custom_fields = custom;
+    }
+    if (total > 12000) throw new HttpError(400, `Lead row ${index + 1} is too large.`);
+    if (!row.company_number && !row.owner_number) {
+      throw new HttpError(400, `Lead row ${index + 1} has no phone number. Re-run Sort & Preview and check the phone columns.`);
+    }
+    return row;
+  });
+}
+
 const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
   async getCallerIds(c) {
     const numbers = await mc.callerIds(c.user, callerOptions(c));
@@ -226,6 +282,43 @@ const actions: Record<string, (c: Ctx, args: any[]) => Promise<unknown>> = {
       activeRows: tab.activeRows ?? 0,
       rowsRead: tab.rowsRead ?? 0,
     };
+  },
+
+  // Paste-import is always scoped to the signed-in profile's configured tab. The client cannot choose a tab.
+  async appendPastedLeads(c, [payload]) {
+    const batchId = String(payload?.batchId ?? '');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(batchId)) {
+      throw new HttpError(400, 'This preview has expired. Press Sort & Preview again before importing.');
+    }
+    const sourceRows = cleanPastedRows(payload?.rows);
+    const tabs = await activeTabs();
+    if (!tabs.includes(c.user.sheet_name)) throw new HttpError(403, 'Your assigned Sheet tab is not active. Contact your supervisor.');
+    const rows = await Promise.all(sourceRows.map(async (fields, index) => ({
+      ...fields, id: await stableImportLeadId(batchId, index),
+    })));
+    try {
+      const result: any = await recordRun('import', async () => {
+        const append = await appendPastedRowsToTab({ google, sheetName: c.user.sheet_name, rows });
+        const summary: Record<string, any> = await runImport({ db: syncDb, google, tabs: [c.user.sheet_name] });
+        const imported = summary[c.user.sheet_name] ?? {};
+        if (imported.error) throw new Error(`${c.user.sheet_name}: ${imported.error}`);
+        return { append, imported };
+      });
+      return {
+        success: true,
+        sheetName: c.user.sheet_name,
+        appended: result.append.appended,
+        skippedExisting: result.append.skippedExisting,
+        imported: result.imported.imported ?? 0,
+        activeRows: result.imported.activeRows ?? 0,
+        rowsRead: result.imported.rowsRead ?? 0,
+      };
+    } catch (error) {
+      if (String((error as Error).message || '').includes('A sync is already running')) {
+        throw new HttpError(409, 'A Sheet sync is already running. Your pasted leads have not been added. Try again in a minute.');
+      }
+      throw error;
+    }
   },
 
   // Push the latest database changes to the existing Google Sheet after a dashboard save.
