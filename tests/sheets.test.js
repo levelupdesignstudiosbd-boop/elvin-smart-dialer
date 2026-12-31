@@ -92,6 +92,8 @@ test('headers: aliases and case/space tolerance', () => {
   assert.equal(canonicalHeader('Phone Number'), 'Company Number');
   assert.equal(canonicalHeader('Owner Number(s)'), 'Owner Number');
   assert.equal(canonicalHeader('Owner Phone Number'), 'Owner Number');
+  assert.equal(canonicalHeader('Direct Number'), 'Owner Number');
+  assert.equal(canonicalHeader('Direct Phone'), 'Owner Number');
   assert.equal(canonicalHeader('Company Phone Number'), 'Company Number');
   assert.equal(canonicalHeader('Email Address'), 'Email');
   assert.equal(canonicalHeader('  contact   NAME '), 'Name');
@@ -116,6 +118,15 @@ test('colLetter / a1 / runs', () => {
   assert.equal(a1("Ali's Tab", 'A1'), "'Ali''s Tab'!A1");
   assert.deepEqual(runs([5, 0, 1, 2, 7, 8]), [[0, 2], [5, 5], [7, 8]]);
 });
+test('parseSheetRow maps Direct Number into the dashboard Owner Number field', () => {
+  const parsed = parseSheetRow(
+    ['Company Name', 'Company Number', 'Direct Number', 'Lead ID'],
+    ['Acme Med Spa', '727-555-0101', '727-555-0102, +1 727-555-0103', '123e4567-e89b-42d3-a456-426614174000'],
+  );
+  assert.equal(parsed.fields.company_number, '727-555-0101');
+  assert.equal(parsed.fields.owner_number, '727-555-0102, +1 727-555-0103');
+});
+
 test('parseSheetRow combines City and State into the dashboard Location field', () => {
   const parsed = parseSheetRow(
     ['Company', 'City', 'State', 'Phone', 'Lead ID'],
@@ -300,6 +311,32 @@ test('import: new rows get stamped with Lead IDs; blank rows and reruns are igno
   assert.equal((await db.dirtyLeads(10)).length, 0, 'freshly imported rows are not dirty');
   const again = await runImport({ db, google, tabs: ['Arslan'] });
   assert.equal(again.Arslan.imported, 0); assert.equal(again.Arslan.updated, 0); assert.equal(db.leads.length, 3);
+});
+
+test('import: Direct Number Sheet column refreshes existing leads as Owner Number', async () => {
+  const leadId = '123e4567-e89b-42d3-a456-426614174000';
+  const directNumbers = '727-555-0102, +1 727-555-0103';
+  const tabs = {
+    Arslan: [
+      ['Company Name', 'Company Number', 'Direct Number', ID_HEADER],
+      ['Acme Med Spa', '727-555-0101', directNumbers, leadId],
+    ],
+  };
+  const stamp = new Date().toISOString();
+  const db = fakeDb([{
+    id: leadId,
+    sheet_name: 'Arslan',
+    company_name: 'Acme Med Spa',
+    company_number: '727-555-0101',
+    owner_number: '',
+    updated_at: stamp,
+    synced_at: stamp,
+  }]);
+  const result = await runImport({ db, google: asGoogle(tabs), tabs: ['Arslan'] });
+
+  assert.equal(result.Arslan.imported, 0);
+  assert.equal(result.Arslan.updated, 1);
+  assert.equal(db.leads[0].owner_number, directNumbers);
 });
 
 test('import: existing Sheet edits update clean DB rows but never overwrite unsynced app edits', async () => {

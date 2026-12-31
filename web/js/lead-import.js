@@ -61,7 +61,7 @@
     if (/^(website|web site|wesbite|company website|website url)$/.test(h)) return 'website';
     if (/^(linkedin|linkedin url|linkdin|linkdin url|linked in)$/.test(h)) return 'linkedin_url';
     if (/^(company number|company number\(s\)|company phone|company phone number|company phone numbers)$/.test(h)) return 'company_number';
-    if (/^(owner number|owner number\(s\)|owner numbers|owner phone|owner phone number|owner phone numbers|apollo number|contact out number|mobile|p1 phones|p2 phones|p3 phones|number 1|number 2|number 3|phone 2|phone 3)$/.test(h)) return 'owner_number';
+    if (/^(owner number|owner number\(s\)|owner numbers|owner phone|owner phone number|owner phone numbers|direct number|direct phone|direct dial|direct line|apollo number|contact out number|mobile|p1 phones|p2 phones|p3 phones|number 1|number 2|number 3|phone 2|phone 3)$/.test(h)) return 'owner_number';
     if (/^(phone|phone number|phone numbers|number|phone 1|ph:? number)$/.test(h)) return 'generic_phone';
     if (/^(first name)$/.test(h)) return 'first_name';
     if (/^(last name)$/.test(h)) return 'last_name';

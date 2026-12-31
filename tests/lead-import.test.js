@@ -42,6 +42,19 @@ test('paste parser maps common headers, combines city/state, and preserves extra
   assert.deepEqual(JSON.parse(JSON.stringify(result.unmappedHeaders)), ['Last Contacted', 'Source', 'Title']);
 });
 
+
+test('paste parser maps Direct Number to owner phone numbers', () => {
+  const result = parsePastedLeads([
+    'Company Name\tCompany Number\tDirect Number\tTitle',
+    'Acme Med Spa\t727-555-0101\t727-555-0102, +1 727-555-0103\tOwner',
+  ].join('\n'));
+
+  assert.equal(result.readyRows, 1);
+  assert.equal(result.rows[0].company_number, '727-555-0101');
+  assert.equal(result.rows[0].owner_number, '727-555-0102, +1 727-555-0103');
+  assert.deepEqual(JSON.parse(JSON.stringify(result.rows[0].custom_fields)), { Title: 'Owner' });
+});
+
 test('paste parser handles duplicate Phone columns and removes duplicate phone numbers', () => {
   const result = parsePastedLeads([
     'Company\tPhone\tPhone\tName\tEmail\tEmail',
