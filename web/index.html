@@ -119,14 +119,15 @@
               <h3 class="panel-title">Call notes &amp; transcript</h3>
               <textarea id="notes" class="notes" placeholder="Transcript or call notes…" disabled></textarea>
               <div class="desc-workflow" id="descriptionWorkflow">
-                <select id="descriptionOutcomeSelect" disabled aria-label="Description outcome">
-                  <option value="">Choose outcome…</option>
+                <select id="descriptionOutcomeSelect" disabled aria-label="Lead Status">
+                  <option value="">Select Lead Status…</option>
                   <option value="Send Email 1">Send Email 1</option>
                   <option value="Send Email 2">Send Email 2</option>
                   <option value="Send Email 3">Send Email 3</option>
                   <option value="Booking">Booking</option>
                   <option value="Not Interested">Not Interested</option>
                 </select>
+                <button class="btn btn-info" id="saveManualOutcomeBtn" type="button" hidden disabled><svg class="icon"><use href="icons.svg#i-cloud-arrow-up"/></svg>Save to Sheets</button>
                 <button class="btn btn-go" id="generateDescriptionBtn" type="button" hidden disabled><svg class="icon"><use href="icons.svg#i-sparkle"/></svg>Generate description</button>
                 <button class="btn btn-go" id="saveDescriptionBtn" type="button" hidden disabled><svg class="icon"><use href="icons.svg#i-floppy-disk"/></svg><span class="lbl">Save &amp; next</span></button>
               </div>

@@ -217,6 +217,42 @@ begin
   perform t_eq('advance kept status blank', (select lead_status from public.leads where seq = l1), '');
 end $t$;
 
+-- ---- E2: manual Notes + Lead Status save without AI generation or queue advance
+do $t$
+declare arslan uuid := '00000000-0000-0000-0000-0000000000b1'; l1 bigint; r jsonb; u jsonb;
+begin
+  select seq into l1 from public.leads where company_name = 'L1 blank';
+  update public.leads set lead_status = '', last_call_result = '', description = 'previous description',
+    note = 'previous note', phone_colors = '{}' where seq = l1;
+  delete from public.undo_snapshots;
+
+  perform t_as(arslan);
+  perform t_fails('manual outcome validates Lead Status',
+    format('select public.dialer_save_manual_notes_and_outcome(%s, ''Voicemail'', ''note'', '''', '''', ''{}'')', l1),
+    'valid Lead Status');
+  r := public.dialer_save_manual_notes_and_outcome(
+    l1, 'Booking', 'typed by agent, no AI summary', 'manual@example.com', 'Sam',
+    '{"2025550101":"green"}'
+  );
+  perform t_eq('manual save success', (r ->> 'success')::boolean, true);
+  perform t_eq('manual save stays on same lead', (r ->> 'rowNumber')::bigint, l1);
+  perform t_eq('manual save does not advance', (r ->> 'advanced')::boolean, false);
+  perform t_eq('manual save did not generate a description', (r ->> 'descriptionGenerated')::boolean, false);
+  perform t_eq('manual save returns no nextLead', r ? 'nextLead', false);
+
+  perform t_su();
+  perform t_eq('manual status saved', (select lead_status from public.leads where seq = l1), 'Booking');
+  perform t_eq('manual note saved', (select note from public.leads where seq = l1), 'typed by agent, no AI summary');
+  perform t_eq('manual save leaves prior description untouched', (select description from public.leads where seq = l1), 'previous description');
+  perform t_eq('manual email saved', (select email from public.leads where seq = l1), 'manual@example.com');
+  perform t_as(arslan);
+  u := public.dialer_undo();
+  perform t_eq('manual save can be undone', u ->> 'restoredStatus', '');
+  perform t_su();
+  perform t_eq('undo restores previous manual note', (select note from public.leads where seq = l1), 'previous note');
+  perform t_eq('undo restores previous description', (select description from public.leads where seq = l1), 'previous description');
+end $t$;
+
 -- ---- F: contact + note validation
 do $t$
 declare arslan uuid := '00000000-0000-0000-0000-0000000000b1'; l1 bigint; r jsonb;

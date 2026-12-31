@@ -25,6 +25,7 @@
     smartDialerSetDisposition: ['dialer_set_disposition', ['p_seq', 'p_disposition', 'p_email', 'p_person', 'p_colors', 'p_note', 'p_mode', null]],
     smartDialerAdvanceQueue: ['dialer_advance', ['p_seq', 'p_email', 'p_person', 'p_colors', 'p_note', 'p_save_contact', 'p_save_note', 'p_mode', null]],
     smartDialerSaveDescriptionAndOutcome: ['dialer_save_description', ['p_seq', 'p_outcome', 'p_description', 'p_transcript', 'p_email', 'p_person', 'p_colors', 'p_mode', null]],
+    smartDialerSaveManualNotesAndOutcome: ['dialer_save_manual_notes_and_outcome', ['p_seq', 'p_outcome', 'p_note', 'p_email', 'p_person', 'p_colors']],
     smartDialerUndoLastAction: ['dialer_undo', []],
     adminOverview: ['dialer_admin_overview', []],
     adminSetAssignments: ['dialer_admin_set_assignments', ['p_user', 'p_numbers', 'p_all_numbers']],

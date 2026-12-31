@@ -169,9 +169,16 @@ if (outcomeSelect) {
 // Keep the options visible/selectable even before a transcript exists.
 // A selected outcome is optional; generation is enabled when manual notes or transcript are ready.
 outcomeSelect.disabled = !hasLead || state.busy || state.aiSummaryPendingSave;
-outcomeSelect.hidden = Boolean(state.descriptionOutcome) || state.aiSummaryPendingSave;
+outcomeSelect.hidden = !hasLead;
 outcomeSelect.value = state.descriptionOutcome || "";
 }
+const manualOutcomeSave = $("saveManualOutcomeBtn");
+if (manualOutcomeSave) {
+manualOutcomeSave.hidden = !hasLead || !state.descriptionOutcome || state.aiSummaryPendingSave;
+manualOutcomeSave.disabled = !state.descriptionOutcome || state.callStarted || state.busy;
+}
+const workflow = $("descriptionWorkflow");
+if (workflow) workflow.classList.toggle("has-manual-outcome", Boolean(state.descriptionOutcome) && !state.aiSummaryPendingSave);
 const generate = $("generateDescriptionBtn");
 if (generate) {
 generate.hidden = !hasLead || state.aiSummaryPendingSave;
@@ -1465,6 +1472,59 @@ setBusy(false);
 updateButtons();
 }
 }
+
+async function saveManualNotesAndOutcome() {
+if (!state.lead || !state.descriptionOutcome || state.callStarted || state.busy || state.aiSummaryPendingSave) return;
+clearTimeout(state.noteTimer);
+state.noteTimer = null;
+setBusy(true);
+const oldLead = state.lead;
+const outcome = state.descriptionOutcome;
+const manualNotes = String($("notes") ? $("notes").value : "").trim();
+const email = String($("leadEmailInput") ? $("leadEmailInput").value : oldLead.email || "").trim();
+const personOnCall = String($("personOnCallInput") ? $("personOnCallInput").value : oldLead.personOnCall || "").trim();
+try {
+const result = await serverCall(
+"smartDialerSaveManualNotesAndOutcome",
+oldLead.rowNumber,
+outcome,
+manualNotes,
+email,
+personOnCall,
+state.phoneNumberColors || {}
+);
+if (!result || !result.success) throw new Error("Manual Notes and Lead Status were not confirmed as saved.");
+state.notesDirty = false;
+state.contactDirty = false;
+state.aiSummaryPendingSave = false;
+state.descriptionOutcome = "";
+oldLead.leadStatus = outcome;
+oldLead.status = outcome;
+oldLead.lastCallResult = outcome;
+oldLead.notes = manualNotes;
+if ($("leadStatus")) $("leadStatus").textContent = outcome;
+oldLead.email = email;
+oldLead.personOnCall = personOnCall;
+oldLead.phoneNumberColors = Object.assign({}, result.phoneNumberColors || state.phoneNumberColors || {});
+state.phoneNumberColors = Object.assign({}, oldLead.phoneNumberColors);
+state.undoActionAvailable = Boolean(result.undoAvailable);
+if (Number(state.correctedOutcomeRow) === Number(oldLead.rowNumber)) state.correctedOutcomeRow = null;
+$("noteStatus").textContent = "Manual notes saved.";
+$("aiStatus").textContent = "Lead Status and manual Notes saved to the lead. No AI description was generated and the same lead remains open.";
+setCallPill(outcome, "ok");
+const sync = await pushSavedChangesToSheet(oldLead.rowNumber);
+const syncErrors = sync && sync.summary && sync.summary.errors ? sync.summary.errors : {};
+const synced = Boolean(sync && sync.success && !sync.busy && !Object.keys(syncErrors).length);
+toast(synced
+? "Lead Status and manual Notes saved to Google Sheets. No description was generated; this lead remains open."
+: "Lead Status and manual Notes saved in the dashboard. Google Sheets sync is pending.");
+} catch (err) {
+toast(err.message || "Could not save manual Notes and Lead Status.");
+} finally {
+setBusy(false);
+updateButtons();
+}
+}
 // Transcription events are relayed by the Chrome extension from its offscreen audio recorder.
 window.addEventListener("message", async (event) => {
 if (event.source !== window) return;
@@ -1556,9 +1616,13 @@ d: "dialBtn", r: "refreshBtn", z: "undoActionBtn"
 };
 if (key === "s") {
 const save = $("saveAndNextBtn");
+const saveManualOutcome = $("saveManualOutcomeBtn");
 const saveDescription = $("saveDescriptionBtn");
 const saveLead = $("saveLeadChangesBtn");
-const target = save && !save.hidden && !save.disabled ? save : saveDescription && !saveDescription.hidden && !saveDescription.disabled ? saveDescription : saveLead && !saveLead.disabled ? saveLead : null;
+const target = save && !save.hidden && !save.disabled ? save
+: saveManualOutcome && !saveManualOutcome.hidden && !saveManualOutcome.disabled ? saveManualOutcome
+: saveDescription && !saveDescription.hidden && !saveDescription.disabled ? saveDescription
+: saveLead && !saveLead.disabled ? saveLead : null;
 if (target) { event.preventDefault(); target.click(); }
 return;
 }
@@ -1850,6 +1914,7 @@ $("descriptionOutcomeSelect").addEventListener("change", () => {
 state.descriptionOutcome = String($("descriptionOutcomeSelect").value || "");
 updateButtons();
 });
+$("saveManualOutcomeBtn").addEventListener("click", saveManualNotesAndOutcome);
 $("generateDescriptionBtn").addEventListener("click", generateCallDescription);
 $("saveDescriptionBtn").addEventListener("click", saveDescriptionToSheet);
 $("checkExtensionBtn").addEventListener("click", checkExtension);

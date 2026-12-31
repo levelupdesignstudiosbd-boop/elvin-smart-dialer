@@ -84,6 +84,31 @@ test('Call Finished completes the dashboard call state without sending a MightyC
   assert.match(css, /\.actions \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
 });
 
+test('Manual Notes + Lead Status can save to Sheets without generating a description or advancing', () => {
+  const html = read('web/index.html');
+  const app = read('web/js/app.js');
+  const api = read('web/js/api.js');
+  const migration = read('supabase/migrations/20261231120500_manual_notes_save_outcome.sql');
+  assert.match(html, /id="descriptionOutcomeSelect"[^>]*aria-label="Lead Status"/);
+  assert.ok(html.includes('id="saveManualOutcomeBtn"') && html.includes('Save to Sheets'));
+  assert.ok(html.includes('id="generateDescriptionBtn"') && html.includes('Generate description'));
+  assert.match(app, /outcomeSelect\.hidden = !hasLead/);
+  assert.match(app, /manualOutcomeSave\.hidden = !hasLead \|\| !state\.descriptionOutcome \|\| state\.aiSummaryPendingSave/);
+  assert.match(app, /generate\.hidden = !hasLead \|\| state\.aiSummaryPendingSave/);
+  const saveStart = app.indexOf('async function saveManualNotesAndOutcome() {');
+  const saveEnd = app.indexOf('\n}\n// Transcription events', saveStart);
+  assert.ok(saveStart >= 0 && saveEnd > saveStart, 'manual save handler exists');
+  const save = app.slice(saveStart, saveEnd);
+  assert.match(save, /smartDialerSaveManualNotesAndOutcome/);
+  assert.match(save, /pushSavedChangesToSheet\(oldLead\.rowNumber\)/);
+  assert.doesNotMatch(save, /smartDialerGenerateCallDescription|smartDialerSaveDescriptionAndOutcome|renderLead\(/);
+  assert.match(app, /\$\("saveManualOutcomeBtn"\)\.addEventListener\("click", saveManualNotesAndOutcome\)/);
+  assert.match(api, /smartDialerSaveManualNotesAndOutcome: \['dialer_save_manual_notes_and_outcome'/);
+  assert.match(migration, /descriptionGenerated', false/);
+  assert.match(migration, /advanced', false/);
+  assert.match(migration, /grant execute on function public\.dialer_save_manual_notes_and_outcome/);
+});
+
 test('Import Leads page pastes, previews, and imports into the authenticated agent tab', () => {
   const html = read('web/index.html');
   const app = read('web/js/app.js');
