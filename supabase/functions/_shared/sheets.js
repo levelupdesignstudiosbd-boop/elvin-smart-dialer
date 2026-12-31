@@ -93,7 +93,9 @@ const ALIASES = {
   'company number(s)': 'Company Number', 'company phone numbers': 'Company Number',
   // Owner / contact phone numbers.
   'owner number(s)': 'Owner Number', 'owner numbers': 'Owner Number', 'owner phone': 'Owner Number',
-  'owner phone number': 'Owner Number', 'owner phone numbers': 'Owner Number', 'apollo number': 'Owner Number',
+  'owner phone number': 'Owner Number', 'owner phone numbers': 'Owner Number',
+  'direct number': 'Owner Number', 'direct phone': 'Owner Number', 'direct dial': 'Owner Number', 'direct line': 'Owner Number',
+  'apollo number': 'Owner Number',
   'contact out number': 'Owner Number', mobile: 'Owner Number', 'p1 phones': 'Owner Number',
   'p2 phones': 'Owner Number', 'p3 phones': 'Owner Number', 'number 1': 'Owner Number',
   'number 2': 'Owner Number', 'number 3': 'Owner Number', 'phone 2': 'Owner Number', 'phone 3': 'Owner Number',
